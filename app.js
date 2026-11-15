@@ -1206,7 +1206,8 @@ function textoPdf(t) {
   return '(' + codigosPdf(t).map(c => c === 40 || c === 41 || c === 92 ? '\\' + String.fromCharCode(c) : String.fromCharCode(c)).join('') + ')';
 }
 
-function gerarPdfRelatorio() {
+/** sel: seções escolhidas (ids de SECOES). Sem sel = todas. */
+function gerarPdfRelatorio(sel = new Set(['resumo', 'exames', 'evolucao', 'imc', 'medico', 'limites', 'uso'])) {
   const rel = estado.dados.relatorio, r = rel.conteudo;
   const W = 595.28, H = 841.89, M = 42, LARG = W - 2 * M;
   const COR = { texto: '0.12 0.16 0.16', suave: '0.36 0.42 0.40', destaque: '0.12 0.48 0.43', alerta: '0.70 0.27 0.18', aviso: '0.60 0.38 0', ok: '0.18 0.48 0.29', linha: '0.85 0.89 0.88', faixa: '0.91 0.94 0.94' };
@@ -1303,95 +1304,112 @@ function gerarPdfRelatorio() {
   paragrafo([{ t: r.titulo, b: true }], { tam: 18, depois: 4 });
   paragrafo((r.meta || []).join('   ·   '), { tam: 8.5, cor: COR.suave, depois: 4 });
   paragrafo(r.aviso || '', { tam: 8.5, cor: COR.suave, depois: 2 });
-  paragrafo(`PDF gerado pelo app em ${dataBr(hojeIso())}. Relatório de ${dataBr(rel.atualizado_em)}; IMC e remédios conforme o app nesta data.`, { tam: 8, cor: COR.suave });
+  const nomesSel = SECOES.map(([id, nome], i) => [id, `${i + 1}. ${nome}`]).filter(([id]) => sel.has(id)).map(([, n]) => n);
+  paragrafo(`PDF gerado pelo app em ${dataBr(hojeIso())}. Relatório de ${dataBr(rel.atualizado_em)}; IMC e remédios conforme o app nesta data.` +
+    (nomesSel.length < SECOES.length ? ` Seções incluídas: ${nomesSel.join(', ')}.` : ''), { tam: 8, cor: COR.suave });
 
   // 1. Resumo
-  secao(1, 'Resumo simples');
-  paragrafo(r.resumo.texto, { tam: 10.5, depois: 8 });
-  for (const c of r.resumo.cartoes || []) {
-    paragrafo([selo(c.tipo, c.selo), { t: c.titulo, b: true }], { depois: 1 });
-    paragrafo(c.texto, { tam: 9.5, x: M + 10, largura: LARG - 10, depois: 7 });
+  if (sel.has('resumo')) {
+    secao(1, 'Resumo simples');
+    paragrafo(r.resumo.texto, { tam: 10.5, depois: 8 });
+    for (const c of r.resumo.cartoes || []) {
+      paragrafo([selo(c.tipo, c.selo), { t: c.titulo, b: true }], { depois: 1 });
+      paragrafo(c.texto, { tam: 9.5, x: M + 10, largura: LARG - 10, depois: 7 });
+    }
+    for (const c of r.resumo.contexto || []) paragrafo([{ t: c.rotulo + ': ', b: true, c: COR.suave }, { t: c.texto }], { tam: 9, depois: 2 });
   }
-  for (const c of r.resumo.contexto || []) paragrafo([{ t: c.rotulo + ': ', b: true, c: COR.suave }, { t: c.texto }], { tam: 9, depois: 2 });
 
   // 2. Exames
-  secao(2, 'Exames');
-  paragrafo(r.exames.intro || '', { tam: 9, cor: COR.suave, depois: 6 });
-  const SINAIS = { hi: ['acima', 'alert'], lo: ['abaixo', 'warn'], lim: ['atenção', 'warn'] };
-  for (const x of r.exames.itens || []) {
-    const s = SINAIS[x.sinal];
-    garantir(40);
-    paragrafo([{ t: x.nome, b: true }, { t: `  (${x.data})   ` , c: COR.suave }, { t: x.resultado, b: true }, s ? { t: '   ' + s[0].toUpperCase(), b: true, c: COR_TIPO[s[1]] } : { t: '' }], { tam: 9.5, depois: 0 });
-    paragrafo((x.referencia ? 'ref. ' + x.referencia + '. ' : '') + x.explicacao, { tam: 8.5, cor: COR.suave, x: M + 10, largura: LARG - 10, depois: 5 });
+  if (sel.has('exames')) {
+    secao(2, 'Exames');
+    paragrafo(r.exames.intro || '', { tam: 9, cor: COR.suave, depois: 6 });
+    const SINAIS = { hi: ['acima', 'alert'], lo: ['abaixo', 'warn'], lim: ['atenção', 'warn'] };
+    for (const x of r.exames.itens || []) {
+      const s = SINAIS[x.sinal];
+      garantir(40);
+      paragrafo([{ t: x.nome, b: true }, { t: `  (${x.data})   ` , c: COR.suave }, { t: x.resultado, b: true }, s ? { t: '   ' + s[0].toUpperCase(), b: true, c: COR_TIPO[s[1]] } : { t: '' }], { tam: 9.5, depois: 0 });
+      paragrafo((x.referencia ? 'ref. ' + x.referencia + '. ' : '') + x.explicacao, { tam: 8.5, cor: COR.suave, x: M + 10, largura: LARG - 10, depois: 5 });
+    }
   }
 
   // 3. Evolução
-  secao(3, 'Evolução');
-  paragrafo(r.evolucao?.intro || '', { tam: 9, cor: COR.suave, depois: 6 });
-  const gs = r.evolucao?.graficos || [];
-  const gw = (LARG - 14) / 2, gh = 110;
-  for (let i = 0; i < gs.length; i += 2) {
-    garantir(gh + 60);
-    const topo = y;
-    let fundo = y;
-    for (let k = 0; k < 2 && i + k < gs.length; k++) {
-      const g = gs[i + k], gx = M + k * (gw + 14);
-      y = topo;
-      paragrafo([{ t: g.titulo, b: true }, { t: '  ' + g.unidade, c: COR.suave }], { tam: 9, x: gx, largura: gw, depois: 2 });
-      grafico(g, gx, y, gw, gh);
-      y -= gh + 2;
-      paragrafo(g.nota || '', { tam: 7.5, cor: COR.suave, x: gx, largura: gw, depois: 10 });
-      fundo = Math.min(fundo, y);
+  if (sel.has('evolucao')) {
+    secao(3, 'Evolução');
+    paragrafo(r.evolucao?.intro || '', { tam: 9, cor: COR.suave, depois: 6 });
+    const gs = r.evolucao?.graficos || [];
+    const gw = (LARG - 14) / 2, gh = 110;
+    for (let i = 0; i < gs.length; i += 2) {
+      garantir(gh + 60);
+      const topo = y;
+      let fundo = y;
+      for (let k = 0; k < 2 && i + k < gs.length; k++) {
+        const g = gs[i + k], gx = M + k * (gw + 14);
+        y = topo;
+        paragrafo([{ t: g.titulo, b: true }, { t: '  ' + g.unidade, c: COR.suave }], { tam: 9, x: gx, largura: gw, depois: 2 });
+        grafico(g, gx, y, gw, gh);
+        y -= gh + 2;
+        paragrafo(g.nota || '', { tam: 7.5, cor: COR.suave, x: gx, largura: gw, depois: 10 });
+        fundo = Math.min(fundo, y);
+      }
+      y = fundo;
     }
-    y = fundo;
+    for (const t of r.evolucao?.tendencias || []) paragrafo([selo(t.tipo, t.selo), ...String(t.texto).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 5 });
   }
-  for (const t of r.evolucao?.tendencias || []) paragrafo([selo(t.tipo, t.selo), ...String(t.texto).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 5 });
 
   // 4. IMC (ao vivo)
-  secao(4, 'IMC');
-  if (r.imc?.intro) paragrafo(r.imc.intro, { tam: 9, cor: COR.suave, depois: 6 });
-  const med = estado.dados.medidas;
-  if (!med.length) paragrafo('Nenhuma medição registrada.', { tam: 9.5 });
-  else {
-    const u = med[0];
-    paragrafo([{ t: `IMC ${numeroBr(u.imc, 1)} kg/m²`, b: true }, { t: ` em ${dataBr(u.data)} (${numeroBr(u.peso_kg, 1)} kg, ${numeroBr(u.altura_m, 2)} m)` + (u.cintura_cm != null ? `; cintura ${numeroBr(u.cintura_cm, 1)} cm, cintura/altura ${numeroBr(u.cintura_altura, 2)}` : '') + '.' }], { tam: 10.5, depois: 2 });
-    paragrafo(`Próxima medição sugerida: a partir de ${proximaMedicao(u.data)}.`, { tam: 9, cor: COR.suave, depois: 6 });
-    const cols = [['Data', 0], ['Peso (kg)', 80], ['Altura (m)', 150], ['IMC', 220], ['Variação', 270], ['Cintura (cm)', 330], ['Cint./alt.', 410]];
-    const linhaTab = (vals, neg, cor) => { garantir(14); y -= 13; ops.push(`BT ${M} ${(y + 3).toFixed(2)} Td ` + vals.map((v, i) => `/${neg ? 'F2' : 'F1'} 8.5 Tf ${cor} rg ${i ? (cols[i][1] - cols[i - 1][1]) + ' 0 Td ' : ''}${textoPdf(v)} Tj`).join(' ') + ' ET'); };
-    linhaTab(cols.map(c => c[0]), true, COR.suave);
-    med.forEach((m, i) => linhaTab([dataBr(m.data), numeroBr(m.peso_kg, 1), numeroBr(m.altura_m, 2), numeroBr(m.imc, 1), med[i + 1] ? sinal(m.imc - med[i + 1].imc) : 'primeira', m.cintura_cm != null ? numeroBr(m.cintura_cm, 1) : '', m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : ''], false, COR.texto));
-    y -= 6;
+  if (sel.has('imc')) {
+    secao(4, 'IMC');
+    if (r.imc?.intro) paragrafo(r.imc.intro, { tam: 9, cor: COR.suave, depois: 6 });
+    const med = estado.dados.medidas;
+    if (!med.length) paragrafo('Nenhuma medição registrada.', { tam: 9.5 });
+    else {
+      const u = med[0];
+      paragrafo([{ t: `IMC ${numeroBr(u.imc, 1)} kg/m²`, b: true }, { t: ` em ${dataBr(u.data)} (${numeroBr(u.peso_kg, 1)} kg, ${numeroBr(u.altura_m, 2)} m)` + (u.cintura_cm != null ? `; cintura ${numeroBr(u.cintura_cm, 1)} cm, cintura/altura ${numeroBr(u.cintura_altura, 2)}` : '') + '.' }], { tam: 10.5, depois: 2 });
+      paragrafo(`Próxima medição sugerida: a partir de ${proximaMedicao(u.data)}.`, { tam: 9, cor: COR.suave, depois: 6 });
+      const cols = [['Data', 0], ['Peso (kg)', 80], ['Altura (m)', 150], ['IMC', 220], ['Variação', 270], ['Cintura (cm)', 330], ['Cint./alt.', 410]];
+      const linhaTab = (vals, neg, cor) => { garantir(14); y -= 13; ops.push(`BT ${M} ${(y + 3).toFixed(2)} Td ` + vals.map((v, i) => `/${neg ? 'F2' : 'F1'} 8.5 Tf ${cor} rg ${i ? (cols[i][1] - cols[i - 1][1]) + ' 0 Td ' : ''}${textoPdf(v)} Tj`).join(' ') + ' ET'); };
+      linhaTab(cols.map(c => c[0]), true, COR.suave);
+      med.forEach((m, i) => linhaTab([dataBr(m.data), numeroBr(m.peso_kg, 1), numeroBr(m.altura_m, 2), numeroBr(m.imc, 1), med[i + 1] ? sinal(m.imc - med[i + 1].imc) : 'primeira', m.cintura_cm != null ? numeroBr(m.cintura_cm, 1) : '', m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : ''], false, COR.texto));
+      y -= 6;
+    }
+    for (const t of r.imc?.referencias || []) paragrafo(t, { tam: 8, cor: COR.suave, depois: 3 });
   }
-  for (const t of r.imc?.referencias || []) paragrafo(t, { tam: 8, cor: COR.suave, depois: 3 });
 
   // 5. Médico
-  secao(5, 'O que conversar com o médico');
-  (r.medico || []).forEach((q, i) => paragrafo([{ t: `${i + 1}.  `, b: true, c: COR.destaque }, ...String(q).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 4 }));
+  if (sel.has('medico')) {
+    secao(5, 'O que conversar com o médico');
+    (r.medico || []).forEach((q, i) => paragrafo([{ t: `${i + 1}.  `, b: true, c: COR.destaque }, ...String(q).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 4 }));
+  }
 
   // 6. Limitações e fontes
-  secao(6, 'Limitações');
-  for (const t of r.limitacoes || []) paragrafo([{ t: '•  ', c: COR.destaque }, ...String(t).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 3 });
-  if ((r.fontes || []).length) {
-    paragrafo([{ t: 'Fontes de informação geral', b: true }], { tam: 9.5, antes: 6, depois: 2 });
-    for (const f of r.fontes) paragrafo(`${f.titulo}: ${f.url}`, { tam: 7.5, cor: COR.suave, depois: 1 });
+  if (sel.has('limites')) {
+    secao(6, 'Limitações');
+    for (const t of r.limitacoes || []) paragrafo([{ t: '•  ', c: COR.destaque }, ...String(t).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 3 });
+    if ((r.fontes || []).length) {
+      paragrafo([{ t: 'Fontes de informação geral', b: true }], { tam: 9.5, antes: 6, depois: 2 });
+      for (const f of r.fontes) paragrafo(`${f.titulo}: ${f.url}`, { tam: 7.5, cor: COR.suave, depois: 1 });
+    }
   }
 
   // 7. Remédios (ao vivo)
-  secao(7, 'Remédios e suplementos em uso');
-  const datas = estado.dados.remedios.map(x => String(x.atualizado_em || '').slice(0, 10)).filter(Boolean).sort();
-  paragrafo(String(r.remedios?.intro || '').replace(/\s*Situação em [\d/]+\.?\s*$/, '') + (datas.length ? ` Situação em ${dataBr(datas[datas.length - 1])}.` : ''), { tam: 9, cor: COR.suave, depois: 6 });
-  for (const x of estado.dados.remedios.filter(x => x.em_uso)) {
-    garantir(40);
-    paragrafo([{ t: x.nome, b: true }, x.descricao ? { t: ': ' + x.descricao, c: COR.suave } : { t: '' }], { tam: 10, depois: 1 });
-    paragrafo([['Dose', x.dose], ['Horário', x.horario], ['Frequência', x.frequencia], ['Desde', x.desde], ['Origem', x.origem]].filter(([, v]) => v).flatMap(([k, v]) => [{ t: k + ': ', b: true, c: COR.suave }, { t: v + '.  ' }]), { tam: 8.5, x: M + 10, largura: LARG - 10, depois: 1 });
-    if (x.observacoes) paragrafo([{ t: 'Obs.: ', b: true, c: COR.suave }, { t: x.observacoes }], { tam: 8.5, x: M + 10, largura: LARG - 10, depois: 6 });
+  if (sel.has('uso')) {
+    secao(7, 'Remédios e suplementos em uso');
+    const datas = estado.dados.remedios.map(x => String(x.atualizado_em || '').slice(0, 10)).filter(Boolean).sort();
+    paragrafo(String(r.remedios?.intro || '').replace(/\s*Situação em [\d/]+\.?\s*$/, '') + (datas.length ? ` Situação em ${dataBr(datas[datas.length - 1])}.` : ''), { tam: 9, cor: COR.suave, depois: 6 });
+    for (const x of estado.dados.remedios.filter(x => x.em_uso)) {
+      garantir(40);
+      paragrafo([{ t: x.nome, b: true }, x.descricao ? { t: ': ' + x.descricao, c: COR.suave } : { t: '' }], { tam: 10, depois: 1 });
+      paragrafo([['Dose', x.dose], ['Horário', x.horario], ['Frequência', x.frequencia], ['Desde', x.desde], ['Origem', x.origem]].filter(([, v]) => v).flatMap(([k, v]) => [{ t: k + ': ', b: true, c: COR.suave }, { t: v + '.  ' }]), { tam: 8.5, x: M + 10, largura: LARG - 10, depois: 1 });
+      if (x.observacoes) paragrafo([{ t: 'Obs.: ', b: true, c: COR.suave }, { t: x.observacoes }], { tam: 8.5, x: M + 10, largura: LARG - 10, depois: 6 });
+    }
+    if (r.remedios?.nota) paragrafo(r.remedios.nota, { tam: 8.5, cor: COR.suave, antes: 2, depois: 6 });
+    const antes = estado.dados.remedios.filter(x => !x.em_uso);
+    if (antes.length) {
+      paragrafo([{ t: 'Uso anterior', b: true }], { tam: 10, antes: 4, depois: 2 });
+      for (const x of antes) paragrafo([{ t: [x.desde, x.ate].filter(Boolean).join(' a ') + ': ', b: true, c: COR.suave }, { t: x.nome + (x.observacoes ? '. ' + x.observacoes : '') }], { tam: 8.5, depois: 3 });
+    }
   }
-  if (r.remedios?.nota) paragrafo(r.remedios.nota, { tam: 8.5, cor: COR.suave, antes: 2, depois: 6 });
-  const antes = estado.dados.remedios.filter(x => !x.em_uso);
-  if (antes.length) {
-    paragrafo([{ t: 'Uso anterior', b: true }], { tam: 10, antes: 4, depois: 2 });
-    for (const x of antes) paragrafo([{ t: [x.desde, x.ate].filter(Boolean).join(' a ') + ': ', b: true, c: COR.suave }, { t: x.nome + (x.observacoes ? '. ' + x.observacoes : '') }], { tam: 8.5, depois: 3 });
-  }
+
   y -= 8;
   for (const t of r.rodape || []) paragrafo(t, { tam: 7.5, cor: COR.suave, depois: 1 });
 
@@ -1422,11 +1440,43 @@ function gerarPdfRelatorio() {
   return new Blob([bytes], { type: 'application/pdf' });
 }
 
-async function compartilharPdfRelatorio() {
+async function compartilharPdfRelatorio(sel) {
   try {
-    const nome = `Saúde em dia, ${estado.dados.relatorio.conteudo.titulo.replace(/^Saúde em dia:\s*/, '')} (${dataBr(hojeIso()).replace(/\//g, '-')}).pdf`;
-    await entregarArquivo(gerarPdfRelatorio(), nome);
+    const parcial = sel && sel.size < SECOES.length ? ' (parcial)' : '';
+    const nome = `Saúde em dia, ${estado.dados.relatorio.conteudo.titulo.replace(/^Saúde em dia:\s*/, '')} (${dataBr(hojeIso()).replace(/\//g, '-')})${parcial}.pdf`;
+    await entregarArquivo(gerarPdfRelatorio(sel), nome);
   } catch (e) { alert('Não foi possível gerar o PDF: ' + (e?.message || e)); }
+}
+
+/** Painel para escolher as seções do PDF (todas marcadas no início). */
+function painelPdf() {
+  const caixas = SECOES.map(([id, nome], i) => {
+    const c = el('input', { type: 'checkbox', checked: true });
+    c.dataset.secao = id;
+    return el('label', { class: 'campo marcar sem-margem' }, c, `${i + 1}. ${nome}`);
+  });
+  const lista = el('div', { class: 'lista-secoes' }, caixas);
+  const marcadas = () => new Set([...lista.querySelectorAll('input:checked')].map(c => c.dataset.secao));
+  const botaoGerar = el('button', { class: 'botao principal', type: 'button' }, '📄 Gerar e enviar PDF');
+  const atualizar = () => {
+    const n = marcadas().size;
+    botaoGerar.disabled = n === 0;
+    botaoGerar.textContent = n === SECOES.length ? '📄 Gerar e enviar PDF (completo)' : `📄 Gerar e enviar PDF (${n} de ${SECOES.length})`;
+  };
+  lista.addEventListener('change', atualizar);
+  // O PDF é montado e entregue no mesmo toque (o iPhone exige isso para abrir o Compartilhar).
+  botaoGerar.addEventListener('click', () => compartilharPdfRelatorio(marcadas()));
+  const todas = (v) => { for (const c of lista.querySelectorAll('input')) c.checked = v; atualizar(); };
+  const painel = el('section', { class: 'cartao painel-pdf nao-imprimir', hidden: true },
+    el('h3', { text: 'O que vai no PDF?' }),
+    el('div', { class: 'acoes topo-0' },
+      el('button', { class: 'botao pequeno', type: 'button', onclick: () => todas(true) }, 'Marcar todas'),
+      el('button', { class: 'botao pequeno', type: 'button', onclick: () => todas(false) }, 'Desmarcar todas')),
+    lista,
+    el('p', { class: 'suave', text: 'O cabeçalho (nome, datas e aviso) sempre vai. As seções saem com a mesma numeração do relatório.' }),
+    el('div', { class: 'acoes' }, botaoGerar, el('button', { class: 'botao', type: 'button', onclick: () => { painel.hidden = true; } }, 'Fechar')));
+  atualizar();
+  return painel;
 }
 
 const SECOES = [['resumo', 'Resumo simples'], ['exames', 'Exames'], ['evolucao', 'Evolução'], ['imc', 'IMC'], ['medico', 'Conversar com o médico'], ['limites', 'Limitações'], ['uso', 'Remédios e suplementos']];
@@ -1463,6 +1513,7 @@ function telaRelatorio(irPara) {
   }
   desenharExames('todos');
 
+  const painel = painelPdf();
   const sumario = el('nav', { class: 'sumario nao-imprimir', 'aria-label': 'Seções do relatório' },
     SECOES.map(([id, nome], i) => el('button', { type: 'button', class: 'filtro', onclick: () => document.getElementById('sec-' + id)?.scrollIntoView({ behavior: 'smooth' }) }, `${i + 1}. ${nome}`)));
 
@@ -1473,7 +1524,8 @@ function telaRelatorio(irPara) {
       el('div', { class: 'meta' }, (r.meta || []).map(m => el('span', { text: m }))),
       el('p', { class: 'nota', text: r.aviso || '' }),
       el('div', { class: 'acoes topo-0 nao-imprimir' },
-        el('button', { class: 'botao pequeno principal', type: 'button', onclick: compartilharPdfRelatorio }, '📄 PDF para enviar ou imprimir'))),
+        el('button', { class: 'botao pequeno principal', type: 'button', onclick: () => { painel.hidden = !painel.hidden; if (!painel.hidden) painel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } }, '📄 PDF para enviar ou imprimir')),
+      painel),
     sumario,
     secao('resumo', 1, 'Resumo simples',
       textoRico('p', r.resumo.texto, { class: 'destaque-texto' }),
