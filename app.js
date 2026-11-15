@@ -1178,6 +1178,257 @@ function secaoRemedios(r) {
   ];
 }
 
+// ---------------------------------------------------------------------
+// PDF do relatório, montado no próprio aparelho.
+// Motivo: no iPhone, o app instalado na tela de início não abre a tela de
+// impressão (window.print não faz nada). O PDF é entregue pelo menu
+// Compartilhar (WhatsApp, Arquivos, Imprimir) ou baixado no Windows.
+// Fonte Helvetica padrão do PDF (codificação WinAnsi, com acentos).
+// ---------------------------------------------------------------------
+const LARGURAS_PDF = { n: [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 761, 556, 556, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 556, 611, 556, 556, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 556, 500, 667, 278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500], b: [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 761, 556, 611, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 611, 611, 611, 611, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 611, 500, 667, 278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611, 722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278, 611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556] };
+const TROCAS_PDF = { 0x2013: 0x96, 0x2014: 0x97, 0x2018: 0x91, 0x2019: 0x92, 0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2026: 0x85, 0x20AC: 0x80, 0x03BC: 0xB5 };
+
+/** Texto -> códigos WinAnsi (0 a 255). Caractere sem equivalente vira "?". */
+function codigosPdf(t) {
+  const s = String(t ?? '').replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/→/g, '->').replace(/−/g, '-').replace(/[  ]/g, ' ').replace(/[\r\n\t]+/g, ' ');
+  const out = [];
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    out.push((c >= 32 && c <= 126) || (c >= 160 && c <= 255) ? c : (TROCAS_PDF[c] ?? 63));
+  }
+  return out;
+}
+function larguraPdf(t, negrito, tam) {
+  const tab = negrito ? LARGURAS_PDF.b : LARGURAS_PDF.n;
+  return codigosPdf(t).reduce((s, c) => s + (tab[c - 32] ?? 556), 0) * tam / 1000;
+}
+function textoPdf(t) {
+  return '(' + codigosPdf(t).map(c => c === 40 || c === 41 || c === 92 ? '\\' + String.fromCharCode(c) : String.fromCharCode(c)).join('') + ')';
+}
+
+function gerarPdfRelatorio() {
+  const rel = estado.dados.relatorio, r = rel.conteudo;
+  const W = 595.28, H = 841.89, M = 42, LARG = W - 2 * M;
+  const COR = { texto: '0.12 0.16 0.16', suave: '0.36 0.42 0.40', destaque: '0.12 0.48 0.43', alerta: '0.70 0.27 0.18', aviso: '0.60 0.38 0', ok: '0.18 0.48 0.29', linha: '0.85 0.89 0.88', faixa: '0.91 0.94 0.94' };
+  const COR_TIPO = { alert: COR.alerta, warn: COR.aviso, ok: COR.ok, info: COR.destaque };
+  const paginas = [];
+  let ops, y;
+  const novaPagina = () => { ops = []; paginas.push(ops); y = H - M; };
+  const garantir = (h) => { if (y - h < M + 18) novaPagina(); };
+  novaPagina();
+
+  /** Escreve um parágrafo com trechos (negrito/cor) e quebra de linha. */
+  function paragrafo(trechos, { tam = 10, x = M, largura = LARG, cor = COR.texto, antes = 0, depois = 5 } = {}) {
+    if (typeof trechos === 'string') trechos = String(trechos).split(/\*\*(.+?)\*\*/g).map((t, i) => ({ t, b: i % 2 === 1 }));
+    const palavras = [];
+    for (const tr of trechos) {
+      for (const p of String(tr.t ?? '').split(/(\s+)/)) {
+        if (!p) continue;
+        if (/^\s+$/.test(p)) { palavras.push({ t: ' ', b: tr.b, c: tr.c, espaco: true }); continue; }
+        // Palavra maior que a linha (ex.: link): quebra por caractere.
+        let resto = p;
+        while (larguraPdf(resto, tr.b, tam) > largura) {
+          let n = resto.length - 1;
+          while (n > 1 && larguraPdf(resto.slice(0, n), tr.b, tam) > largura) n--;
+          palavras.push({ t: resto.slice(0, n), b: tr.b, c: tr.c });
+          palavras.push({ quebra: true });
+          resto = resto.slice(n);
+        }
+        palavras.push({ t: resto, b: tr.b, c: tr.c });
+      }
+    }
+    const linhas = [[]];
+    let usado = 0;
+    for (const p of palavras) {
+      if (p.quebra) { linhas.push([]); usado = 0; continue; }
+      const w = larguraPdf(p.t, p.b, tam);
+      if (p.espaco) { if (usado > 0) { linhas[linhas.length - 1].push(p); usado += w; } continue; }
+      if (usado > 0 && usado + w > largura) { linhas.push([]); usado = 0; }
+      linhas[linhas.length - 1].push(p); usado += w;
+    }
+    const alt = tam * 1.38;
+    y -= antes;
+    for (const linha of linhas) {
+      while (linha.length && linha[linha.length - 1].espaco) linha.pop();
+      if (!linha.length) continue;
+      garantir(alt);
+      y -= alt;
+      let s = `BT ${x.toFixed(2)} ${(y + tam * 0.3).toFixed(2)} Td`;
+      for (const p of linha) s += ` /${p.b ? 'F2' : 'F1'} ${tam} Tf ${p.c || cor} rg ${textoPdf(p.t)} Tj`;
+      ops.push(s + ' ET');
+    }
+    y -= depois;
+  }
+  const linhaH = (cor = COR.linha) => { ops.push(`${cor} RG 0.6 w ${M} ${y.toFixed(2)} m ${W - M} ${y.toFixed(2)} l S`); };
+  function secao(n, titulo) {
+    garantir(60);
+    y -= 14;
+    paragrafo([{ t: `${n}  `, b: true, c: COR.suave }, { t: titulo, b: true, c: COR.destaque }], { tam: 14, depois: 2 });
+    linhaH(); y -= 8;
+  }
+  const selo = (tipo, texto) => ({ t: String(texto).toUpperCase() + '  ', b: true, c: COR_TIPO[tipo] || COR.destaque });
+
+  /** Gráfico de linha (mesma lógica da tela). */
+  function grafico(g, x, topo, w, h) {
+    const pts = g.pontos || [], vals = pts.map(p => Number(p.valor));
+    const fmt = (v) => numeroBr(v, g.casas ?? 1);
+    let mn = Math.min(...vals, g.min > 0 ? g.min : Math.min(...vals));
+    const mx = Math.max(...vals, g.max);
+    const pad = (mx - mn) * 0.15 || 1;
+    let y0 = Math.max(0, mn - pad); const y1 = mx + pad;
+    if (g.min === 0) y0 = Math.max(0, Math.min(...vals) - (mx - Math.min(...vals)) * 0.6);
+    const L = x + 26, R = x + w - 8, T = topo - 12, B = topo - h + 16;
+    const X = (i) => L + (pts.length === 1 ? 0 : (R - L) * i / (pts.length - 1));
+    const Y = (v) => B + (T - B) * (v - y0) / (y1 - y0);
+    const yt = Y(Math.min(g.max, y1)), yb = Y(Math.max(g.min, y0));
+    ops.push(`${COR.faixa} rg ${L.toFixed(2)} ${yb.toFixed(2)} ${(R - L).toFixed(2)} ${Math.max(0, yt - yb).toFixed(2)} re f`);
+    ops.push(`${COR.suave} RG 0.5 w [2 2] 0 d ${L.toFixed(2)} ${Y(g.max).toFixed(2)} m ${R.toFixed(2)} ${Y(g.max).toFixed(2)} l S [] 0 d`);
+    const rot = (tx, xx, yy, tam, cor, ancora, neg = false) => {
+      const dx = ancora === 'end' ? -larguraPdf(tx, neg, tam) : ancora === 'middle' ? -larguraPdf(tx, neg, tam) / 2 : 0;
+      ops.push(`BT /${neg ? 'F2' : 'F1'} ${tam} Tf ${cor} rg ${(xx + dx).toFixed(2)} ${yy.toFixed(2)} Td ${textoPdf(tx)} Tj ET`);
+    };
+    rot(String(g.max).replace('.', ','), L - 3, Y(g.max) - 2.5, 6.5, COR.suave, 'end');
+    ops.push(`${COR.destaque} RG 1.3 w ` + pts.map((p, i) => `${X(i).toFixed(2)} ${Y(p.valor).toFixed(2)} ${i ? 'l' : 'm'}`).join(' ') + ' S');
+    pts.forEach((p, i) => {
+      const fora = p.valor > g.max || p.valor < g.min;
+      const anc = i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle';
+      ops.push(`${fora ? COR.alerta : COR.destaque} rg ${(X(i) - 2.2).toFixed(2)} ${(Y(p.valor) - 2.2).toFixed(2)} 4.4 4.4 re f`);
+      rot(fmt(p.valor), X(i), Y(p.valor) + 5, 7, COR.texto, anc, true);
+      rot(p.data, X(i), topo - h + 4, 6.5, COR.suave, anc);
+    });
+  }
+
+  // Cabeçalho
+  paragrafo([{ t: (r.subtitulo || '').toUpperCase(), b: true, c: COR.destaque }], { tam: 8, depois: 2 });
+  paragrafo([{ t: r.titulo, b: true }], { tam: 18, depois: 4 });
+  paragrafo((r.meta || []).join('   ·   '), { tam: 8.5, cor: COR.suave, depois: 4 });
+  paragrafo(r.aviso || '', { tam: 8.5, cor: COR.suave, depois: 2 });
+  paragrafo(`PDF gerado pelo app em ${dataBr(hojeIso())}. Relatório de ${dataBr(rel.atualizado_em)}; IMC e remédios conforme o app nesta data.`, { tam: 8, cor: COR.suave });
+
+  // 1. Resumo
+  secao(1, 'Resumo simples');
+  paragrafo(r.resumo.texto, { tam: 10.5, depois: 8 });
+  for (const c of r.resumo.cartoes || []) {
+    paragrafo([selo(c.tipo, c.selo), { t: c.titulo, b: true }], { depois: 1 });
+    paragrafo(c.texto, { tam: 9.5, x: M + 10, largura: LARG - 10, depois: 7 });
+  }
+  for (const c of r.resumo.contexto || []) paragrafo([{ t: c.rotulo + ': ', b: true, c: COR.suave }, { t: c.texto }], { tam: 9, depois: 2 });
+
+  // 2. Exames
+  secao(2, 'Exames');
+  paragrafo(r.exames.intro || '', { tam: 9, cor: COR.suave, depois: 6 });
+  const SINAIS = { hi: ['acima', 'alert'], lo: ['abaixo', 'warn'], lim: ['atenção', 'warn'] };
+  for (const x of r.exames.itens || []) {
+    const s = SINAIS[x.sinal];
+    garantir(40);
+    paragrafo([{ t: x.nome, b: true }, { t: `  (${x.data})   ` , c: COR.suave }, { t: x.resultado, b: true }, s ? { t: '   ' + s[0].toUpperCase(), b: true, c: COR_TIPO[s[1]] } : { t: '' }], { tam: 9.5, depois: 0 });
+    paragrafo((x.referencia ? 'ref. ' + x.referencia + '. ' : '') + x.explicacao, { tam: 8.5, cor: COR.suave, x: M + 10, largura: LARG - 10, depois: 5 });
+  }
+
+  // 3. Evolução
+  secao(3, 'Evolução');
+  paragrafo(r.evolucao?.intro || '', { tam: 9, cor: COR.suave, depois: 6 });
+  const gs = r.evolucao?.graficos || [];
+  const gw = (LARG - 14) / 2, gh = 110;
+  for (let i = 0; i < gs.length; i += 2) {
+    garantir(gh + 60);
+    const topo = y;
+    let fundo = y;
+    for (let k = 0; k < 2 && i + k < gs.length; k++) {
+      const g = gs[i + k], gx = M + k * (gw + 14);
+      y = topo;
+      paragrafo([{ t: g.titulo, b: true }, { t: '  ' + g.unidade, c: COR.suave }], { tam: 9, x: gx, largura: gw, depois: 2 });
+      grafico(g, gx, y, gw, gh);
+      y -= gh + 2;
+      paragrafo(g.nota || '', { tam: 7.5, cor: COR.suave, x: gx, largura: gw, depois: 10 });
+      fundo = Math.min(fundo, y);
+    }
+    y = fundo;
+  }
+  for (const t of r.evolucao?.tendencias || []) paragrafo([selo(t.tipo, t.selo), ...String(t.texto).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 5 });
+
+  // 4. IMC (ao vivo)
+  secao(4, 'IMC');
+  if (r.imc?.intro) paragrafo(r.imc.intro, { tam: 9, cor: COR.suave, depois: 6 });
+  const med = estado.dados.medidas;
+  if (!med.length) paragrafo('Nenhuma medição registrada.', { tam: 9.5 });
+  else {
+    const u = med[0];
+    paragrafo([{ t: `IMC ${numeroBr(u.imc, 1)} kg/m²`, b: true }, { t: ` em ${dataBr(u.data)} (${numeroBr(u.peso_kg, 1)} kg, ${numeroBr(u.altura_m, 2)} m)` + (u.cintura_cm != null ? `; cintura ${numeroBr(u.cintura_cm, 1)} cm, cintura/altura ${numeroBr(u.cintura_altura, 2)}` : '') + '.' }], { tam: 10.5, depois: 2 });
+    paragrafo(`Próxima medição sugerida: a partir de ${proximaMedicao(u.data)}.`, { tam: 9, cor: COR.suave, depois: 6 });
+    const cols = [['Data', 0], ['Peso (kg)', 80], ['Altura (m)', 150], ['IMC', 220], ['Variação', 270], ['Cintura (cm)', 330], ['Cint./alt.', 410]];
+    const linhaTab = (vals, neg, cor) => { garantir(14); y -= 13; ops.push(`BT ${M} ${(y + 3).toFixed(2)} Td ` + vals.map((v, i) => `/${neg ? 'F2' : 'F1'} 8.5 Tf ${cor} rg ${i ? (cols[i][1] - cols[i - 1][1]) + ' 0 Td ' : ''}${textoPdf(v)} Tj`).join(' ') + ' ET'); };
+    linhaTab(cols.map(c => c[0]), true, COR.suave);
+    med.forEach((m, i) => linhaTab([dataBr(m.data), numeroBr(m.peso_kg, 1), numeroBr(m.altura_m, 2), numeroBr(m.imc, 1), med[i + 1] ? sinal(m.imc - med[i + 1].imc) : 'primeira', m.cintura_cm != null ? numeroBr(m.cintura_cm, 1) : '', m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : ''], false, COR.texto));
+    y -= 6;
+  }
+  for (const t of r.imc?.referencias || []) paragrafo(t, { tam: 8, cor: COR.suave, depois: 3 });
+
+  // 5. Médico
+  secao(5, 'O que conversar com o médico');
+  (r.medico || []).forEach((q, i) => paragrafo([{ t: `${i + 1}.  `, b: true, c: COR.destaque }, ...String(q).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 4 }));
+
+  // 6. Limitações e fontes
+  secao(6, 'Limitações');
+  for (const t of r.limitacoes || []) paragrafo([{ t: '•  ', c: COR.destaque }, ...String(t).split(/\*\*(.+?)\*\*/g).map((s, j) => ({ t: s, b: j % 2 === 1 }))], { tam: 9.5, depois: 3 });
+  if ((r.fontes || []).length) {
+    paragrafo([{ t: 'Fontes de informação geral', b: true }], { tam: 9.5, antes: 6, depois: 2 });
+    for (const f of r.fontes) paragrafo(`${f.titulo}: ${f.url}`, { tam: 7.5, cor: COR.suave, depois: 1 });
+  }
+
+  // 7. Remédios (ao vivo)
+  secao(7, 'Remédios e suplementos em uso');
+  const datas = estado.dados.remedios.map(x => String(x.atualizado_em || '').slice(0, 10)).filter(Boolean).sort();
+  paragrafo(String(r.remedios?.intro || '').replace(/\s*Situação em [\d/]+\.?\s*$/, '') + (datas.length ? ` Situação em ${dataBr(datas[datas.length - 1])}.` : ''), { tam: 9, cor: COR.suave, depois: 6 });
+  for (const x of estado.dados.remedios.filter(x => x.em_uso)) {
+    garantir(40);
+    paragrafo([{ t: x.nome, b: true }, x.descricao ? { t: ': ' + x.descricao, c: COR.suave } : { t: '' }], { tam: 10, depois: 1 });
+    paragrafo([['Dose', x.dose], ['Horário', x.horario], ['Frequência', x.frequencia], ['Desde', x.desde], ['Origem', x.origem]].filter(([, v]) => v).flatMap(([k, v]) => [{ t: k + ': ', b: true, c: COR.suave }, { t: v + '.  ' }]), { tam: 8.5, x: M + 10, largura: LARG - 10, depois: 1 });
+    if (x.observacoes) paragrafo([{ t: 'Obs.: ', b: true, c: COR.suave }, { t: x.observacoes }], { tam: 8.5, x: M + 10, largura: LARG - 10, depois: 6 });
+  }
+  if (r.remedios?.nota) paragrafo(r.remedios.nota, { tam: 8.5, cor: COR.suave, antes: 2, depois: 6 });
+  const antes = estado.dados.remedios.filter(x => !x.em_uso);
+  if (antes.length) {
+    paragrafo([{ t: 'Uso anterior', b: true }], { tam: 10, antes: 4, depois: 2 });
+    for (const x of antes) paragrafo([{ t: [x.desde, x.ate].filter(Boolean).join(' a ') + ': ', b: true, c: COR.suave }, { t: x.nome + (x.observacoes ? '. ' + x.observacoes : '') }], { tam: 8.5, depois: 3 });
+  }
+  y -= 8;
+  for (const t of r.rodape || []) paragrafo(t, { tam: 7.5, cor: COR.suave, depois: 1 });
+
+  // Rodapé de cada página e montagem do arquivo PDF
+  const total = paginas.length;
+  paginas.forEach((p, i) => p.push(`BT /F1 7.5 Tf ${COR.suave} rg ${M} 24 Td ${textoPdf(`${r.titulo} · página ${i + 1} de ${total}`)} Tj ET`));
+  const objs = [];
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+  objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+  const kids = [];
+  paginas.forEach((p, i) => {
+    const np = 5 + i * 2, nc = np + 1;
+    const conteudo = p.join('\n');
+    kids.push(`${np} 0 R`);
+    objs[np] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${nc} 0 R >>`;
+    objs[nc] = `<< /Length ${conteudo.length} >>\nstream\n${conteudo}\nendstream`;
+  });
+  objs[2] = `<< /Type /Pages /Count ${total} /Kids [${kids.join(' ')}] >>`;
+  let pdf = '%PDF-1.4\n%âãÏÓ\n';
+  const offsets = [];
+  for (let n = 1; n < objs.length; n++) { offsets[n] = pdf.length; pdf += `${n} 0 obj\n${objs[n]}\nendobj\n`; }
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objs.length}\n0000000000 65535 f \n` + offsets.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+  pdf += `trailer\n<< /Size ${objs.length} /Root 1 0 R /Info << /Title ${textoPdf(r.titulo)} /Producer (Saude em dia) >> >>\nstartxref\n${xref}\n%%EOF\n`;
+  const bytes = new Uint8Array(pdf.length);
+  for (let i = 0; i < pdf.length; i++) bytes[i] = pdf.charCodeAt(i) & 0xff; // tudo é WinAnsi (1 byte por caractere)
+  return new Blob([bytes], { type: 'application/pdf' });
+}
+
+async function compartilharPdfRelatorio() {
+  try {
+    const nome = `Saúde em dia, ${estado.dados.relatorio.conteudo.titulo.replace(/^Saúde em dia:\s*/, '')} (${dataBr(hojeIso()).replace(/\//g, '-')}).pdf`;
+    await entregarArquivo(gerarPdfRelatorio(), nome);
+  } catch (e) { alert('Não foi possível gerar o PDF: ' + (e?.message || e)); }
+}
+
 const SECOES = [['resumo', 'Resumo simples'], ['exames', 'Exames'], ['evolucao', 'Evolução'], ['imc', 'IMC'], ['medico', 'Conversar com o médico'], ['limites', 'Limitações'], ['uso', 'Remédios e suplementos']];
 
 function telaRelatorio(irPara) {
@@ -1222,7 +1473,7 @@ function telaRelatorio(irPara) {
       el('div', { class: 'meta' }, (r.meta || []).map(m => el('span', { text: m }))),
       el('p', { class: 'nota', text: r.aviso || '' }),
       el('div', { class: 'acoes topo-0 nao-imprimir' },
-        el('button', { class: 'botao pequeno', type: 'button', onclick: () => window.print() }, '🖨 Imprimir ou salvar PDF'))),
+        el('button', { class: 'botao pequeno principal', type: 'button', onclick: compartilharPdfRelatorio }, '📄 PDF para enviar ou imprimir'))),
     sumario,
     secao('resumo', 1, 'Resumo simples',
       textoRico('p', r.resumo.texto, { class: 'destaque-texto' }),
@@ -1251,9 +1502,20 @@ function telaRelatorio(irPara) {
 // de cada exame ("Preparar para enviar").
 // ---------------------------------------------------------------------
 function textoParaCompartilhar(partes) {
-  const { exames, medidas, remedios } = estado.dados;
+  const { exames, medidas, remedios, relatorio } = estado.dados;
+  const r = relatorio?.conteudo;
+  const semMarcas = (t) => String(t || '').replace(/\*\*(.+?)\*\*/g, '$1');
   const nome = estado.usuario?.user_metadata?.full_name || '';
   const l = [`*Saúde em dia${nome ? ', ' + nome : ''}* (${dataBr(hojeIso())})`];
+  if (partes.resumo && r) {
+    l.push('', `*Resumo dos exames* (análise de ${dataBr(relatorio.atualizado_em)})`, semMarcas(r.resumo?.texto));
+    const fora = (r.exames?.itens || []).filter(x => x.sinal);
+    if (fora.length) {
+      l.push('', '*Resultados que pedem atenção*');
+      const SIN = { hi: 'acima', lo: 'abaixo', lim: 'no limite' };
+      for (const x of fora) l.push(`- ${x.nome} (${x.data}): ${x.resultado}, ${SIN[x.sinal] || 'atenção'}${x.referencia ? ' (ref. ' + x.referencia + ')' : ''}`);
+    }
+  }
   if (partes.medidas) {
     l.push('', '*Medidas (IMC)*');
     if (!medidas.length) l.push('Sem registros.');
@@ -1264,12 +1526,12 @@ function textoParaCompartilhar(partes) {
   }
   if (partes.remedios) {
     l.push('', '*Remédios e suplementos em uso*');
-    const emUso = remedios.filter(r => r.em_uso);
+    const emUso = remedios.filter(x => x.em_uso);
     if (!emUso.length) l.push('Nenhum registrado.');
-    for (const r of emUso) l.push(`- ${r.nome}: ${[r.dose, r.horario, r.frequencia, r.desde ? 'desde ' + r.desde : ''].filter(Boolean).join(', ')}`);
+    for (const x of emUso) l.push(`- ${x.nome}: ${[x.dose, x.horario, x.frequencia, x.desde ? 'início: ' + x.desde : ''].filter(Boolean).join(', ')}`);
   }
   if (partes.exames) {
-    l.push('', '*Exames registrados*');
+    l.push('', '*Laudos guardados no app*');
     if (!exames.length) l.push('Nenhum.');
     for (const x of exames) l.push(`- ${dataBr(x.data)}: ${x.descricao}${x.laboratorio ? ' (' + x.laboratorio + ')' : ''}`);
   }
@@ -1279,7 +1541,10 @@ function textoParaCompartilhar(partes) {
 function telaCompartilhar() {
   const marcar = (chave, rotulo) => el('label', { class: 'campo marcar' },
     el('input', { type: 'checkbox', checked: true, 'data-parte': chave }), rotulo);
-  const opcoes = el('div', {}, marcar('medidas', 'Medidas e IMC (últimas 8)'), marcar('remedios', 'Remédios e suplementos em uso'), marcar('exames', 'Lista de exames (datas e descrições)'));
+  const opcoes = el('div', {},
+    estado.dados.relatorio ? marcar('resumo', 'Resumo dos exames e resultados que pedem atenção (do Relatório)') : null,
+    marcar('medidas', 'Medidas e IMC (últimas 8)'), marcar('remedios', 'Remédios e suplementos em uso'),
+    marcar('exames', 'Laudos guardados no app (datas e descrições)'));
   const previa = el('pre', { class: 'cartao previa' });
   const partes = () => Object.fromEntries([...opcoes.querySelectorAll('input')].map(c => [c.dataset.parte, c.checked]));
   const atualizar = () => { previa.textContent = textoParaCompartilhar(partes()); };
@@ -1303,7 +1568,7 @@ function telaCompartilhar() {
 
   mostrar(
     el('h1', { text: 'Enviar no WhatsApp' }),
-    el('p', { class: 'suave', text: 'Escolha o que vai no texto. Para mandar um laudo, abra o exame e use "Preparar para enviar".' }),
+    el('p', { class: 'suave', text: 'Escolha o que vai no texto. Para mandar o relatório completo, use "PDF para enviar ou imprimir" na tela Relatório; para mandar um laudo, abra o exame e use "Preparar para enviar".' }),
     opcoes,
     el('div', { class: 'acoes' },
       el('button', { class: 'botao principal', type: 'button', onclick: enviar }, '💬 Enviar'),
