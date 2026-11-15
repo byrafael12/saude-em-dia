@@ -2,7 +2,7 @@
 
 App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela câmera ou enviados como arquivo), ver o relatório para o médico (resumo, exames, evolução, perguntas, limitações), acompanhar IMC e cintura e manter a lista oficial de remédios e suplementos. Organiza informações; não substitui avaliação médica.
 
-## Como roda (versão 1, Entrega 1, 14/11/2026)
+## Como roda (versão 2, 15/11/2026)
 
 - HTML, CSS e JavaScript sem framework (`index.html`, `app.js`, `styles.css`), publicado no GitHub Pages.
 - Banco, login e arquivos no [Supabase](https://supabase.com/docs) (plano Free, região São Paulo), com a biblioteca oficial `@supabase/supabase-js` 2.119.0 servida pelo próprio site, em `lib/`.
@@ -11,6 +11,12 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 - Cada tabela tem Row Level Security (RLS) forçada: cada pessoa logada só lê e grava as próprias linhas; sem login não há acesso.
 - `service-worker.js` e uma cópia dos dados no aparelho (IndexedDB) permitem ver tudo sem internet; gravar e abrir laudos pedem conexão.
 - Sem IA nesta versão. Os valores dos exames são analisados fora do app, no Projeto "Saúde em dia" do Claude, que entrega um arquivo .json; o app importa esse arquivo (Ajustes > Importar dados) e mostra o relatório. IMC e remédios do relatório vêm ao vivo das tabelas.
+
+## Backup automático (versão 2, Entrega 2)
+
+- `backup-drive/Codigo.gs`: Google Apps Script na conta Google do Rafael. Segunda e quinta grava `backup-saude-em-dia-AAAA-MM-DD.json` em Drive > Backups > Saúde em dia e copia os laudos novos para a subpasta `laudos`, com o nome legível. Rodízio de 8 recentes + 1º de cada mês (24 meses). E-mail só no 1º do mês ou em falha.
+- `supabase/functions/laudos-backup`: Edge Function (Verify JWT desligado de propósito) que confere a chave de backup no banco e entrega links de 5 minutos só para laudos cadastrados.
+- Sem chave secreta no Apps Script: a chave de backup fica nas Propriedades do script; o banco guarda só o hash dela.
 
 ## O que NÃO está neste repositório
 
@@ -31,4 +37,5 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 
 1. `01-tabelas-e-seguranca.sql`: tabelas `exames`, `exame_arquivos`, `medidas` (IMC e cintura/altura calculados pelo banco), `remedios` e `relatorios`; RLS; pasta `laudos`.
 2. `02-fechar-rls-auto-enable.sql`: fecha a função `rls_auto_enable` (mesma correção do Receitas na mão e do Controle Financeiro).
+4. `04-backup.sql`: funções `backup_saude` e `backup_laudos` (só leitura, com chave de backup) para o backup automático no Drive.
 3. `03-remedios-md.sql`: monta o texto de "Remédios e suplementos.md" no banco (botão "Baixar .md" do app e atualização automática do arquivo no notebook, por chave cujo hash fica no esquema `privado`).

@@ -24,9 +24,9 @@ if (window.top !== window.self) {
 
 // ---------------------------------------------------------------------
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
-// entra no código). Projeto saude-em-dia, conta byrafael@ymail.com.
+// entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '1';  // Entrega 1, com o relatório do painel (14/11/2026)
+const VERSAO = '2';  // Entrega 2: backup automático no Google Drive (15/11/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -1660,7 +1660,7 @@ function telaAjustes() {
       el('input', { id: 'imp-arquivo', type: 'file', accept: 'application/json,.json', class: 'arquivo-oculto', onchange: (ev) => { importarDados(ev.target.files[0]); ev.target.value = ''; } })),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Cópia de segurança' }),
-      el('p', { class: 'suave', text: 'Gera um arquivo JSON com exames, medidas e remédios (os laudos não entram; eles ficam na pasta segura do app). O backup automático no Google Drive, com os laudos, entra na Entrega 2.' }),
+      el('p', { class: 'suave', text: 'Automático: toda segunda e quinta, uma cópia dos dados e dos laudos vai para o Google Drive (Backups > Saúde em dia, laudos na subpasta "laudos"). O botão abaixo gera na hora um arquivo JSON só com os dados (sem os laudos).' }),
       el('button', { class: 'botao', type: 'button', onclick: exportar }, 'Gerar backup agora')),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Sobre' }),
