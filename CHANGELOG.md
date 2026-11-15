@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## Versão 3 (15/11/2026) · Restaurar backup
+
+- Ajustes > "Restaurar backup": lê o `backup-saude-em-dia-AAAA-MM-DD.json` do Drive e os laudos da subpasta `laudos` (casados por nome e tamanho, aceita cópias "(1)").
+- Modo "Completar" (padrão): só acrescenta o que falta, sem alterar nem apagar. Modo "Substituir": o app fica igual ao backup; exige baixar antes uma cópia dos dados atuais e digitar SUBSTITUIR.
+- Grava como o usuário logado (RLS de sempre, nenhuma permissão nova no banco); serve também para um projeto Supabase novo. Pode rodar de novo: continua de onde parou.
+- "Gerar backup agora" passa a incluir todas as versões do relatório (mesmo formato do backup do Drive).
+
 ## Versão 2 (15/11/2026) · Entrega 2
 
 - Backup automático no Google Drive toda segunda e quinta (Apps Script `backup-drive/Codigo.gs`): JSON com exames, laudos, medidas, remédios e relatórios, e os laudos novos na subpasta `laudos` com o nome da pasta Exames.

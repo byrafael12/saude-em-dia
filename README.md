@@ -16,6 +16,7 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 
 - `backup-drive/Codigo.gs`: Google Apps Script na conta Google do Rafael. Segunda e quinta grava `backup-saude-em-dia-AAAA-MM-DD.json` em Drive > Backups > Saúde em dia e copia os laudos novos para a subpasta `laudos`, com o nome legível. Rodízio de 8 recentes + 1º de cada mês (24 meses). E-mail só no 1º do mês ou em falha.
 - `supabase/functions/laudos-backup`: Edge Function (Verify JWT desligado de propósito) que confere a chave de backup no banco e entrega links de 5 minutos só para laudos cadastrados.
+- Restaurar (versão 3): Ajustes > Restaurar backup, com o JSON e os laudos do Drive. Modo Completar (não apaga nada) ou Substituir (com cópia obrigatória dos dados atuais).
 - Sem chave secreta no Apps Script: a chave de backup fica nas Propriedades do script; o banco guarda só o hash dela.
 
 ## O que NÃO está neste repositório

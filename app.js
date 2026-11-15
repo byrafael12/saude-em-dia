@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 1, Entrega 1)
+   Saúde em dia · app.js (versão 3: restaurar backup)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); remédios e suplementos; compartilhar no WhatsApp;
@@ -26,7 +26,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '2';  // Entrega 2: backup automático no Google Drive (15/11/2026)
+const VERSAO = '3';  // Restaurar backup (15/11/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -1058,6 +1058,361 @@ async function importarDados(arquivo) {
 }
 
 // ---------------------------------------------------------------------
+// Restaurar backup (versão 3)
+// Lê o arquivo backup-saude-em-dia-AAAA-MM-DD.json (do Drive ou do
+// botão "Gerar backup agora") e os laudos da subpasta "laudos" do Drive,
+// e grava tudo de volta COMO O USUÁRIO LOGADO: as mesmas regras de
+// segurança (RLS) de sempre valem; nenhuma permissão nova no banco.
+// Dois modos:
+//   completar  = só acrescenta o que falta; não altera nem apaga nada.
+//   substituir = o app fica igual ao backup (atualiza e apaga o que não
+//                está nele). Exige baixar antes uma cópia dos dados atuais.
+// Pode rodar de novo quantas vezes quiser: o que já está no app é pulado.
+// ---------------------------------------------------------------------
+const COLUNAS_RESTAURO = {
+  exames: ['id', 'data', 'descricao', 'laboratorio', 'observacoes', 'criado_em', 'atualizado_em'],
+  exame_arquivos: ['id', 'exame_id', 'nome', 'tipo', 'bytes', 'ordem', 'criado_em'],
+  medidas: ['id', 'data', 'peso_kg', 'altura_m', 'cintura_cm', 'observacoes', 'criado_em'],
+  remedios: ['id', ...CAMPOS_REMEDIO, 'criado_em', 'atualizado_em'],
+  relatorios: ['id', 'atualizado_em', 'conteudo', 'criado_em']
+};
+const TABELAS_RESTAURO = Object.keys(COLUNAS_RESTAURO);
+const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios' };
+const ID_SEGURO = /^[0-9A-Za-z-]{1,64}$/;   // uuid; impede caminhos estranhos no Storage
+const SEM_DATAS = new Set(['criado_em', 'atualizado_em']);
+
+/** Lê todas as linhas atuais do servidor, no mesmo formato do backup do Drive. */
+async function lerTudo() {
+  const [exames, exame_arquivos, medidas, remedios, relatorios] = await Promise.all([
+    lerTabela('exames', 'data', true), lerTabela('exame_arquivos', 'ordem', true), lerTabela('medidas', 'data', true),
+    lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true)]);
+  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios };
+}
+
+/** Confere e organiza o conteúdo do arquivo de backup. */
+function lerArquivoBackup(obj) {
+  if (obj?.app !== 'saude-em-dia' || obj?.versao_backup !== 1) throw new Error('formato');
+  const lista = (k) => (Array.isArray(obj[k]) ? obj[k] : []).filter(x => x && typeof x === 'object' && ID_SEGURO.test(String(x.id || '')));
+  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios') };
+  // Arquivo antigo do botão "Gerar backup agora" (só o relatório mais recente).
+  if (!Array.isArray(obj.relatorios) && obj.relatorio && ID_SEGURO.test(String(obj.relatorio.id || ''))) b.relatorios = [obj.relatorio];
+  const idsExames = new Set(b.exames.map(e => e.id));
+  b.exame_arquivos = b.exame_arquivos.filter(a => idsExames.has(a.exame_id) && ID_SEGURO.test(String(a.exame_id)) && TIPOS_ACEITOS.includes(a.tipo) && Number(a.bytes) > 0);
+  if (!TABELAS_RESTAURO.some(t => b[t].length)) throw new Error('vazio');
+  return b;
+}
+
+/** Só as colunas que o app grava (sem dono, sem caminho, sem IMC calculado). */
+function linhaRestauro(tabela, r, comDatas = true) {
+  return Object.fromEntries(COLUNAS_RESTAURO[tabela].filter(k => r[k] !== undefined && (comDatas || !SEM_DATAS.has(k))).map(k => [k, r[k]]));
+}
+const conteudoIgual = (t, a, b) => JSON.stringify(linhaRestauro(t, a, false)) === JSON.stringify(linhaRestauro(t, b, false));
+const textoChave = (s) => String(s ?? '').normalize('NFC').trim().toLowerCase();
+
+/** "Mesmo registro com outro código" (ex.: remédios reimportados depois do backup). */
+const EQUIVALENTE = {
+  exames: (e) => `${e.data}|${textoChave(e.descricao)}`,
+  medidas: (m) => String(m.data),
+  remedios: (r) => textoChave(r.nome),
+  relatorios: (r) => `${r.atualizado_em}|${JSON.stringify(r.conteudo)}`
+};
+
+/** O que vai acontecer em cada tabela. */
+function planejarRestauro(b, atual, modo) {
+  const p = { inserir: {}, atualizar: {}, apagar: {}, iguais: {} };
+  const final = new Set(atual.exames.map(e => e.id));
+  for (const t of TABELAS_RESTAURO) {
+    const porId = new Map(atual[t].map(x => [x.id, x]));
+    const equivalentes = EQUIVALENTE[t] ? new Set(atual[t].map(EQUIVALENTE[t])) : new Set();
+    p.inserir[t] = []; p.atualizar[t] = []; p.iguais[t] = 0;
+    for (const r of b[t]) {
+      const ja = porId.get(r.id);
+      if (ja) {
+        if (modo === 'substituir' && !conteudoIgual(t, r, ja)) p.atualizar[t].push(r); else p.iguais[t]++;
+      } else if (t === 'exame_arquivos' && !final.has(r.exame_id)) {
+        p.iguais[t]++;   // o exame dele já existe no app com outro código: fica como está
+      } else if (modo === 'completar' && EQUIVALENTE[t] && equivalentes.has(EQUIVALENTE[t](r))) {
+        p.iguais[t]++;
+      } else {
+        p.inserir[t].push(r);
+        if (t === 'exames') final.add(r.id);
+      }
+    }
+    const noBackup = new Set(b[t].map(x => x.id));
+    p.apagar[t] = modo === 'substituir' ? atual[t].filter(x => !noBackup.has(x.id)) : [];
+  }
+  // Laudos de exames que serão apagados saem junto com o exame.
+  const exApagados = new Set(p.apagar.exames.map(e => e.id));
+  p.laudosDeExamesApagados = atual.exame_arquivos.filter(a => exApagados.has(a.exame_id));
+  p.apagar.exame_arquivos = p.apagar.exame_arquivos.filter(a => !exApagados.has(a.exame_id));
+  return p;
+}
+
+/** Junta cada laudo do backup com um arquivo escolhido (nome e tamanho exatos). */
+function casarLaudos(precisam, arquivos) {
+  const livres = [...arquivos];
+  const mapa = new Map();
+  const tirar = (a, teste) => { const i = livres.findIndex(teste); if (i >= 0) { mapa.set(a.id, livres[i]); livres.splice(i, 1); } };
+  // "Laudo (1).pdf" = cópia com nome repetido baixada do Drive.
+  const semCopia = (n) => textoChave(n).replace(/\s*\(\d+\)(?=\.[^.]+$)/, '');
+  for (const a of precisam) tirar(a, f => f.name.normalize('NFC') === String(a.nome).normalize('NFC') && f.size === Number(a.bytes));
+  for (const a of precisam) if (!mapa.has(a.id)) tirar(a, f => semCopia(f.name) === semCopia(a.nome) && f.size === Number(a.bytes));
+  // Nome trocado: aceita só se o tamanho for único dos dois lados.
+  for (const a of precisam) {
+    if (mapa.has(a.id)) continue;
+    const mesmos = livres.filter(f => f.size === Number(a.bytes));
+    const rivais = precisam.filter(o => !mapa.has(o.id) && Number(o.bytes) === Number(a.bytes));
+    if (mesmos.length === 1 && rivais.length === 1) tirar(a, f => f === mesmos[0]);
+  }
+  return mapa;
+}
+
+async function inserirLinhas(tabela, linhas) {
+  for (let i = 0; i < linhas.length; i += 200) {
+    const lote = linhas.slice(i, i + 200).map(r => ({ ...linhaRestauro(tabela, r), dono_id: estado.usuario.id }));
+    const { error } = await sb.from(tabela).insert(lote);
+    if (error) throw error;
+  }
+}
+async function atualizarLinhas(tabela, linhas) {
+  for (const r of linhas) {
+    const { id, criado_em, ...campos } = linhaRestauro(tabela, r);
+    if (tabela === 'exame_arquivos') { delete campos.exame_id; delete campos.tipo; delete campos.bytes; }
+    const { error } = await sb.from(tabela).update(campos).eq('id', id);
+    if (error) throw error;
+  }
+}
+async function apagarLinhas(tabela, linhas) {
+  const ids = linhas.map(r => r.id);
+  for (let i = 0; i < ids.length; i += 100) {
+    const { error } = await sb.from(tabela).delete().in('id', ids.slice(i, i + 100));
+    if (error) throw error;
+  }
+}
+async function apagarArquivosStorage(lista) {
+  const caminhos = lista.map(a => a.caminho).filter(Boolean);
+  for (let i = 0; i < caminhos.length; i += 100) {
+    const { error } = await sb.storage.from(PASTA_LAUDOS).remove(caminhos.slice(i, i + 100));
+    if (error) throw error;
+  }
+}
+
+/** Envia 1 laudo do backup com o MESMO código e registra no banco. */
+async function restaurarLaudo(a, arquivo) {
+  const caminho = `${estado.usuario.id}/${a.exame_id}/${a.id}.${extensaoDoTipo(a.tipo)}`;
+  const { error } = await sb.storage.from(PASTA_LAUDOS).upload(caminho, arquivo, { contentType: a.tipo, upsert: true });
+  if (error) throw error;
+  const { error: e2 } = await sb.from('exame_arquivos').insert({ ...linhaRestauro('exame_arquivos', a), bytes: arquivo.size, caminho, dono_id: estado.usuario.id });
+  if (e2) {
+    await sb.storage.from(PASTA_LAUDOS).remove([caminho]); // não deixa arquivo solto
+    throw e2;
+  }
+}
+
+/** Executa o plano. Primeiro grava, por último apaga (se parar no meio, nada some). */
+async function executarRestauro(plano, mapaLaudos, avisar) {
+  const feito = { inseridos: 0, atualizados: 0, apagados: 0, laudos: 0, faltaram: [] };
+  for (const t of ['exames', 'medidas', 'remedios', 'relatorios']) {
+    if (plano.inserir[t].length) { avisar(`${NOMES_TABELA[t]}: gravando ${plano.inserir[t].length}…`); await inserirLinhas(t, plano.inserir[t]); feito.inseridos += plano.inserir[t].length; }
+    if (plano.atualizar[t].length) { avisar(`${NOMES_TABELA[t]}: atualizando ${plano.atualizar[t].length}…`); await atualizarLinhas(t, plano.atualizar[t]); feito.atualizados += plano.atualizar[t].length; }
+  }
+  const laudos = plano.inserir.exame_arquivos;
+  for (let i = 0; i < laudos.length; i++) {
+    const a = laudos[i], arquivo = mapaLaudos.get(a.id);
+    if (!arquivo) { feito.faltaram.push(a.nome); continue; }
+    avisar(`Laudos: enviando ${i + 1} de ${laudos.length} (${a.nome})…`);
+    await restaurarLaudo(a, arquivo);
+    feito.laudos++;
+  }
+  if (plano.atualizar.exame_arquivos.length) { await atualizarLinhas('exame_arquivos', plano.atualizar.exame_arquivos); feito.atualizados += plano.atualizar.exame_arquivos.length; }
+  // Apagar (só no modo substituir): laudos soltos, exames (com os laudos), demais tabelas.
+  if (plano.apagar.exame_arquivos.length) {
+    avisar('Apagando laudos que não estão no backup…');
+    await apagarArquivosStorage(plano.apagar.exame_arquivos);
+    await apagarLinhas('exame_arquivos', plano.apagar.exame_arquivos);
+    feito.apagados += plano.apagar.exame_arquivos.length;
+  }
+  if (plano.apagar.exames.length) {
+    avisar('Apagando exames que não estão no backup…');
+    await apagarArquivosStorage(plano.laudosDeExamesApagados);
+    await apagarLinhas('exames', plano.apagar.exames);
+    feito.apagados += plano.apagar.exames.length;
+  }
+  for (const t of ['medidas', 'remedios', 'relatorios']) {
+    if (plano.apagar[t].length) { await apagarLinhas(t, plano.apagar[t]); feito.apagados += plano.apagar[t].length; }
+  }
+  return feito;
+}
+
+/** Troca o conteúdo de um elemento ignorando itens vazios (null, false). */
+function trocarFilhos(no, ...filhos) {
+  no.replaceChildren(...filhos.flat(Infinity).filter(f => f !== null && f !== undefined && f !== false));
+}
+const rotuloExame = (e) => `${dataBr(e.data)}: ${e.descricao}`;
+const ROTULO = {
+  exames: rotuloExame, exame_arquivos: (a) => a.nome, medidas: (m) => `medição de ${dataBr(m.data)}`,
+  remedios: (r) => r.nome, relatorios: (r) => `relatório de ${dataBr(r.atualizado_em)}`
+};
+
+function telaRestaurar() {
+  if (estado.semConexao) {
+    return mostrar(el('h1', { text: 'Restaurar backup' }), voltar('#/ajustes'), el('p', { class: 'aviso', text: 'Precisa de internet para restaurar.' }));
+  }
+  const r = { backup: null, atual: null, copia: null, copiaFeita: false, arquivos: [], modo: 'completar', rodando: false };
+
+  const situacao = el('p', { class: 'suave', role: 'status' });
+  const cartaoLaudos = el('section', { class: 'cartao', hidden: true });
+  const cartaoModo = el('section', { class: 'cartao', hidden: true });
+  const resumo = el('div');
+  const cartaoFim = el('section', { class: 'cartao', hidden: true });
+  const progresso = el('p', { class: 'suave', role: 'status' });
+  const botaoRestaurar = el('button', { class: 'botao principal', type: 'button' }, 'Restaurar agora');
+  const confirmar = el('input', { id: 'rest-confirmar', type: 'text', autocomplete: 'off', autocapitalize: 'characters', placeholder: 'SUBSTITUIR' });
+  const caixaSubst = el('div', { hidden: true });
+
+  async function escolherJson(arquivo) {
+    if (!arquivo) return;
+    try {
+      if (arquivo.size > 10 * 1024 * 1024) throw new Error('grande');
+      r.backup = lerArquivoBackup(JSON.parse(await arquivo.text()));
+    } catch (e) {
+      r.backup = null; cartaoLaudos.hidden = true; cartaoModo.hidden = true;
+      situacao.className = 'erro';
+      situacao.textContent = e?.message === 'vazio' ? 'O arquivo não tem nada para restaurar.'
+        : 'Arquivo inválido. Escolha o backup-saude-em-dia-AAAA-MM-DD.json da pasta Backups > Saúde em dia do Drive.';
+      return;
+    }
+    situacao.className = 'suave';
+    situacao.textContent = 'Lendo os dados atuais do app…';
+    try {
+      r.atual = await comLimite(lerTudo(), 30000);
+      r.copia = new Blob([JSON.stringify(r.atual, null, 2)], { type: 'application/json' });
+    } catch (e) { situacao.className = 'erro'; situacao.textContent = erroAmigavel(e); return; }
+    const b = r.backup;
+    situacao.textContent = `Backup de ${b.gerado_em ? new Date(b.gerado_em).toLocaleString('pt-BR') : 'data desconhecida'}: ` +
+      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios.`;
+    cartaoLaudos.hidden = false; cartaoModo.hidden = false; cartaoFim.hidden = true;
+    desenhar();
+  }
+
+  function desenhar() {
+    if (!r.backup || !r.atual) return;
+    const plano = planejarRestauro(r.backup, r.atual, r.modo);
+    const precisam = plano.inserir.exame_arquivos;
+    const mapa = casarLaudos(precisam, r.arquivos);
+    const faltam = precisam.filter(a => !mapa.has(a.id));
+
+    // Cartão 2: laudos
+    trocarFilhos(cartaoLaudos, 
+      el('h2', { text: '2. Laudos' }),
+      precisam.length
+        ? el('p', { text: `${precisam.length} laudo(s) do backup não estão no app. Escolha os arquivos da subpasta "laudos" do Drive (pode selecionar todos; o app usa só os que precisa, pelo nome e tamanho).` })
+        : el('p', { class: 'suave', text: 'Todos os laudos do backup já estão no app. Não precisa escolher arquivos.' }),
+      precisam.length ? el('label', { class: 'botao', for: 'rest-laudos' }, '📄 Escolher laudos') : null,
+      precisam.length ? el('p', {}, selo(faltam.length ? 'warn' : 'ok', `Encontrados ${mapa.size} de ${precisam.length}`), faltam.length ? ` Faltam ${faltam.length}:` : '') : null,
+      faltam.length ? el('ul', { class: 'suave' }, faltam.slice(0, 30).map(a => el('li', { text: `${a.nome} (${tamanhoTexto(Number(a.bytes))})` })), faltam.length > 30 ? el('li', { text: `e mais ${faltam.length - 30}` }) : null) : null,
+      faltam.length ? el('p', { class: 'suave', text: 'Sem o arquivo, o exame volta sem o laudo. Dá para rodar a restauração de novo depois, só com os laudos que faltaram.' }) : null,
+      el('input', { id: 'rest-laudos', type: 'file', multiple: true, class: 'arquivo-oculto', accept: 'application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp',
+        onchange: (ev) => { r.arquivos = [...ev.target.files].filter(f => f.size <= LIMITE_ARQUIVO); ev.target.value = ''; desenhar(); } }));
+
+    // Cartão 3: modo e resumo
+    const linhas = TABELAS_RESTAURO.map(t => {
+      const partes = [];
+      const novos = t === 'exame_arquivos' ? mapa.size : plano.inserir[t].length;
+      if (novos) partes.push(`${novos} a restaurar`);
+      if (t === 'exame_arquivos' && faltam.length) partes.push(`${faltam.length} sem arquivo`);
+      if (plano.atualizar[t].length) partes.push(`${plano.atualizar[t].length} a atualizar`);
+      if (plano.iguais[t]) partes.push(`${plano.iguais[t]} já no app`);
+      const apagar = plano.apagar[t].length + (t === 'exame_arquivos' ? plano.laudosDeExamesApagados.length : 0);
+      if (apagar) partes.push(`${apagar} a APAGAR`);
+      return el('li', { text: `${NOMES_TABELA[t]}: ${partes.join(', ') || 'nada'}` });
+    });
+    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
+    const nada = TABELAS_RESTAURO.every(t => !plano.atualizar[t].length && !plano.apagar[t].length && (t === 'exame_arquivos' ? !mapa.size : !plano.inserir[t].length));
+    trocarFilhos(resumo, 
+      el('ul', {}, linhas),
+      apagarTudo.length ? el('div', { class: 'faixa' },
+        el('strong', { text: 'Será apagado (não está no backup):' }),
+        el('ul', {}, apagarTudo.slice(0, 20).map(x => el('li', { text: x })),
+          apagarTudo.length > 20 ? el('li', { text: `e mais ${apagarTudo.length - 20}` }) : null)) : null,
+      nada ? el('p', {}, faltam.length ? selo('warn', 'Só faltam os laudos do item 2: escolha os arquivos') : selo('ok', 'O app já tem tudo o que está neste backup.')) : null);
+    caixaSubst.hidden = r.modo !== 'substituir';
+    const okSubst = r.modo !== 'substituir' || (r.copiaFeita && confirmar.value.trim().toUpperCase() === 'SUBSTITUIR');
+    botaoRestaurar.disabled = r.rodando || nada || !okSubst;
+    botaoRestaurar._plano = plano; botaoRestaurar._mapa = mapa;
+  }
+
+  async function baixarCopia() {
+    // O arquivo já está pronto: o iPhone abre o Compartilhar no mesmo toque.
+    await entregarArquivo(r.copia, `antes-de-restaurar-${hojeIso()}.json`);
+    r.copiaFeita = true;
+    botaoCopia.textContent = 'Cópia dos dados atuais gerada ✓';
+    desenhar();
+  }
+  const botaoCopia = el('button', { class: 'botao', type: 'button', onclick: baixarCopia }, '💾 1º: baixar cópia dos dados atuais');
+
+  async function restaurar() {
+    const plano = botaoRestaurar._plano, mapa = botaoRestaurar._mapa;
+    if (!plano || r.rodando || precisaInternet()) return;
+    if (!confirm(r.modo === 'substituir'
+      ? 'Substituir os dados do app pelo backup? O que não está no backup será APAGADO.'
+      : 'Restaurar o que falta? Nada do que já está no app será alterado ou apagado.')) return;
+    r.rodando = true; desenhar();
+    const segurar = (ev) => { ev.preventDefault(); ev.returnValue = ''; };
+    window.addEventListener('beforeunload', segurar);
+    progresso.className = 'suave';
+    let feito = null, erro = null;
+    try { feito = await executarRestauro(plano, mapa, (t) => { progresso.textContent = t; }); }
+    catch (e) { erro = e; }
+    window.removeEventListener('beforeunload', segurar);
+    try { await recarregar(); r.atual = await comLimite(lerTudo(), 30000); } catch { /* mostra o resultado mesmo assim */ }
+    r.rodando = false;
+    progresso.textContent = '';
+    cartaoFim.hidden = false;
+    trocarFilhos(cartaoFim, 
+      el('h2', { text: erro ? 'Restauração interrompida' : 'Restauração concluída' }),
+      erro ? el('p', { class: 'erro', text: erroAmigavel(erro) }) : null,
+      erro ? el('p', { text: 'O que já foi gravado ficou no app. Toque em "Restaurar agora" de novo: ele continua do ponto em que parou.' }) : null,
+      feito ? el('p', { text: `Gravados: ${feito.inseridos} registro(s) e ${feito.laudos} laudo(s). Atualizados: ${feito.atualizados}. Apagados: ${feito.apagados}.` }) : null,
+      feito?.faltaram.length ? el('p', { class: 'suave', text: `Voltaram sem laudo (${feito.faltaram.length}): ${feito.faltaram.join('; ')}. Escolha esses arquivos e restaure de novo no modo "Completar".` }) : null,
+      el('p', { class: 'suave', text: 'A lista "Remédios e suplementos.md" do notebook se atualiza sozinha em até 15 minutos.' }),
+      el('a', { class: 'botao', href: '#/exames' }, 'Ver exames'));
+    cartaoFim.scrollIntoView?.({ block: 'start' });
+    desenhar();
+  }
+  botaoRestaurar.addEventListener('click', restaurar);
+  confirmar.addEventListener('input', desenhar);
+
+  const opcao = (valor, titulo, texto) => {
+    const radio = el('input', { type: 'radio', name: 'rest-modo', value: valor, checked: valor === r.modo,
+      onchange: () => { r.modo = valor; desenhar(); } });
+    return el('label', { class: 'campo marcar' }, radio, el('span', {}, el('strong', { text: titulo }), el('br'), el('small', { text: texto })));
+  };
+  caixaSubst.append(
+    el('p', { class: 'faixa', text: 'Antes de substituir, guarde uma cópia dos dados atuais (arquivo .json). Com ela dá para desfazer, restaurando essa cópia.' }),
+    botaoCopia,
+    el('div', { class: 'campo mt' }, el('label', { for: 'rest-confirmar', text: '2º: para confirmar, digite SUBSTITUIR' }), confirmar));
+  cartaoModo.append(
+    el('h2', { text: '3. Como restaurar' }),
+    opcao('completar', 'Completar (recomendado)', 'Só acrescenta o que falta no app. Não altera nem apaga nada.'),
+    opcao('substituir', 'Substituir tudo pelo backup', 'O app fica igual ao backup: atualiza o que mudou e APAGA o que não está nele.'),
+    resumo, caixaSubst,
+    el('div', { class: 'acoes' }, botaoRestaurar), progresso);
+
+  mostrar(
+    el('h1', { text: 'Restaurar backup' }),
+    voltar('#/ajustes'),
+    el('section', { class: 'cartao' },
+      el('h2', { text: '1. Arquivo do backup' }),
+      el('p', { text: 'No Google Drive: Backups > Saúde em dia > backup-saude-em-dia-AAAA-MM-DD.json (o de data mais recente). Também serve o arquivo do botão "Gerar backup agora".' }),
+      el('label', { class: 'botao principal', for: 'rest-json' }, '📥 Escolher arquivo do backup'),
+      el('input', { id: 'rest-json', type: 'file', class: 'arquivo-oculto', accept: 'application/json,.json,text/plain',
+        onchange: (ev) => { escolherJson(ev.target.files[0]); ev.target.value = ''; } }),
+      situacao),
+    cartaoLaudos, cartaoModo, cartaoFim);
+}
+
+// ---------------------------------------------------------------------
 // Relatório para o médico: as mesmas 7 seções do painel aprovado em
 // 14/11/2026. Seções 1, 2, 3, 5 e 6 vêm do relatório importado; 4 (IMC)
 // e 7 (remédios) vêm ao vivo das tabelas do app.
@@ -1632,11 +1987,16 @@ function telaCompartilhar() {
 // Ajustes: conta, cópia de segurança e sair
 // ---------------------------------------------------------------------
 function telaAjustes() {
+  // Todas as versões do relatório (a tela só guarda a mais recente). Lidas
+  // ao abrir Ajustes para o botão entregar o arquivo no mesmo toque.
+  let relatoriosTodos = null;
+  if (!estado.semConexao) lerTabela('relatorios', 'atualizado_em', true).then(l => { relatoriosTodos = l; }).catch(() => {});
   async function exportar(ev) {
-    // Backup só dos DADOS (sem os laudos, que ficam na pasta laudos).
+    // Backup só dos DADOS (sem os laudos), no mesmo formato do backup do Drive.
     const d = estado.dados;
-    const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, gerado_em: new Date().toISOString(),
-      exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios, relatorio: d.relatorio }, null, 2);
+    const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(),
+      exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios,
+      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []) }, null, 2);
     await entregarArquivo(new Blob([conteudo], { type: 'application/json' }), `backup-saude-em-dia-${hojeIso()}.json`);
     ev.target.textContent = 'Backup gerado ✓';
   }
@@ -1660,8 +2020,10 @@ function telaAjustes() {
       el('input', { id: 'imp-arquivo', type: 'file', accept: 'application/json,.json', class: 'arquivo-oculto', onchange: (ev) => { importarDados(ev.target.files[0]); ev.target.value = ''; } })),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Cópia de segurança' }),
-      el('p', { class: 'suave', text: 'Automático: toda segunda e quinta, uma cópia dos dados e dos laudos vai para o Google Drive (Backups > Saúde em dia, laudos na subpasta "laudos"). O botão abaixo gera na hora um arquivo JSON só com os dados (sem os laudos).' }),
-      el('button', { class: 'botao', type: 'button', onclick: exportar }, 'Gerar backup agora')),
+      el('p', { class: 'suave', text: 'Automático: toda segunda e quinta, uma cópia dos dados e dos laudos vai para o Google Drive (Backups > Saúde em dia, laudos na subpasta "laudos"). "Gerar backup agora" cria na hora um arquivo JSON só com os dados (sem os laudos).' }),
+      el('div', { class: 'acoes' },
+        el('button', { class: 'botao', type: 'button', onclick: exportar }, 'Gerar backup agora'),
+        el('a', { class: 'botao', href: '#/restaurar' }, '♻️ Restaurar backup'))),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Sobre' }),
       el('p', { class: 'suave', text: `Saúde em dia, versão ${VERSAO}. Organiza informações; não substitui avaliação médica.` })),
@@ -1700,6 +2062,7 @@ async function rotear() {
     if (a === 'remedio' && b) return telaFormularioRemedio(b);
     if (a === 'compartilhar') return telaCompartilhar();
     if (a === 'ajustes') return telaAjustes();
+    if (a === 'restaurar') return telaRestaurar();
     return telaInicio();
   } catch (e) {
     mensagem(erroAmigavel(e), 'erro');
