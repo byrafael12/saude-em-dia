@@ -1,0 +1,1481 @@
+/* =====================================================================
+   Saúde em dia · app.js (versão 1, Entrega 1)
+   Login Google; exames com laudo escaneado pela câmera (vira PDF no
+   próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
+   altura e cintura); remédios e suplementos; compartilhar no WhatsApp;
+   cópia no aparelho para ver sem internet.
+
+   Mesma base do Receitas na mão (GitHub Pages + Supabase + login
+   Google PKCE + service worker). Sem IA nesta versão (decisão de
+   14/11/2026): os valores dos exames são analisados no Projeto
+   "Saúde em dia" do Claude, a partir dos laudos.
+
+   REGRA DE SEGURANÇA (XSS): todo texto vindo do banco é colocado na
+   tela com textContent (via a função el), NUNCA com innerHTML.
+   ===================================================================== */
+
+'use strict';
+
+// Bloqueio de iframe: o app não pode ser exibido dentro de outro site.
+if (window.top !== window.self) {
+  document.documentElement.textContent = '';
+  throw new Error('Exibição em iframe bloqueada');
+}
+
+// ---------------------------------------------------------------------
+// Configuração (valores PÚBLICOS por definição; a chave secreta nunca
+// entra no código). Projeto saude-em-dia, conta byrafael@ymail.com.
+// ---------------------------------------------------------------------
+const VERSAO = '1';  // Entrega 1, com o relatório do painel (14/11/2026)
+const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
+const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
+const PASTA_LAUDOS = 'laudos';
+const LIMITE_ARQUIVO = 20 * 1024 * 1024;   // 20 MB por arquivo (igual ao script 01)
+const LADO_MAX_PAGINA = 2000;              // px do lado maior de cada página escaneada
+const QUALIDADE_PAGINA = 0.82;             // JPEG: legível e leve (~300 a 600 KB por página)
+const MAX_PAGINAS = 30;
+const DIAS_LEMBRETE_MEDIDAS = 90;          // regra do projeto: medidas a cada 3 meses
+const TIPOS_ACEITOS = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+
+const configurado = !SUPABASE_URL.includes('SEU-PROJETO') && !SUPABASE_CHAVE_PUBLICA.startsWith('COLE-AQUI');
+const sb = configurado ? window.supabase.createClient(SUPABASE_URL, SUPABASE_CHAVE_PUBLICA, {
+  auth: {
+    persistSession: true,      // mantém o login entre aberturas do app
+    autoRefreshToken: true,    // renova o crachá (token) sozinho
+    detectSessionInUrl: true,  // lê o retorno do login Google
+    flowType: 'pkce'           // o token não passa pelo endereço (igual ao Receitas, v15)
+  }
+}) : null;
+
+const estado = {
+  usuario: null,
+  dados: null,          // { exames, arquivos, medidas, remedios, salva_em }
+  semConexao: false,    // true = mostrando a cópia do aparelho
+  semSessao: false,     // true = sessão vencida; mostra a cópia e pede login
+  rascunho: null        // exame em montagem { paginas: [{ blob, url, w, h }], arquivos: [File] }
+};
+
+const app = document.getElementById('app');
+const topo = document.getElementById('topo');
+const rodape = document.getElementById('rodape');
+
+// ---------------------------------------------------------------------
+// Utilidades de tela
+// ---------------------------------------------------------------------
+
+/** Cria um elemento com segurança. Texto entra sempre como texto puro. */
+function el(tag, props, ...filhos) {
+  const n = document.createElement(tag);
+  for (const [chave, valor] of Object.entries(props || {})) {
+    if (valor === undefined || valor === null || valor === false) continue;
+    if (chave === 'class') n.className = valor;
+    else if (chave === 'text') n.textContent = valor;
+    else if (chave.startsWith('on')) n.addEventListener(chave.slice(2), valor);
+    else if (chave === 'value') n.value = valor;
+    else if (chave === 'href') n.setAttribute('href', linkSeguro(valor) || '#');
+    else n.setAttribute(chave, valor === true ? '' : String(valor));
+  }
+  for (const f of filhos.flat(Infinity)) {
+    if (f === null || f === undefined || f === false) continue;
+    n.append(f instanceof Node ? f : document.createTextNode(String(f)));
+  }
+  return n;
+}
+
+/** Aceita só links internos (#/...), http/https e blob: do próprio app. */
+function linkSeguro(url) {
+  const texto = String(url || '').trim();
+  if (texto.startsWith('#/')) return texto;
+  try {
+    const u = new URL(texto);
+    if (u.protocol === 'blob:' && texto.startsWith('blob:' + location.origin)) return texto;
+    return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : null;
+  } catch { return null; }
+}
+
+function mostrar(...filhos) {
+  app.replaceChildren(...filhos.flat(Infinity).filter(f => f !== null && f !== undefined && f !== false));
+  window.scrollTo(0, 0);
+}
+function mensagem(texto, classe = 'aviso') { mostrar(el('p', { class: classe, text: texto })); }
+const voltar = (destino, texto = '← Voltar') => el('p', { class: 'voltar' }, el('a', { href: destino }, texto));
+
+function erroAmigavel(e) {
+  const m = String(e?.message || e || '');
+  if (!navigator.onLine || /fetch|network|Failed to fetch|Load failed/i.test(m)) return 'Sem conexão com a internet. Tente de novo quando estiver online.';
+  if (/JWT|token|session/i.test(m)) return 'Sua sessão venceu. Saia e entre de novo.';
+  if (/payload too large|exceeded|too large/i.test(m)) return 'Arquivo grande demais (limite de 20 MB).';
+  if (/mime|content type/i.test(m)) return 'Tipo de arquivo não aceito. Use PDF, JPG, PNG ou WEBP.';
+  return 'Não foi possível concluir. Tente de novo; se repetir, anote a mensagem: ' + m.slice(0, 120);
+}
+
+function comLimite(promessa, ms) {
+  return Promise.race([promessa, new Promise((_, falhar) => setTimeout(() => falhar(new Error('Tempo esgotado (rede lenta)')), ms))]);
+}
+
+// Números e datas no formato brasileiro.
+const hojeIso = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+function dataBr(iso) {
+  if (!iso) return '';
+  const [a, m, d] = String(iso).slice(0, 10).split('-');
+  return `${d}/${m}/${a}`;
+}
+function numeroBr(n, casas = 1) {
+  if (n === null || n === undefined || n === '') return '';
+  return Number(n).toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+}
+/** Lê "80,5" ou "80.5". Devolve null se vazio ou inválido. */
+function lerNumero(texto) {
+  const t = String(texto ?? '').trim().replace(/\s/g, '').replace(',', '.');
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+function diasDesde(iso) {
+  return Math.floor((new Date(hojeIso()) - new Date(String(iso).slice(0, 10))) / 86400000);
+}
+function tamanhoTexto(bytes) {
+  return bytes >= 1048576 ? numeroBr(bytes / 1048576, 1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+}
+
+// ---------------------------------------------------------------------
+// Cópia no aparelho (IndexedDB): permite ver tudo sem internet.
+// Os laudos em si NÃO ficam no aparelho (são grandes); sem internet,
+// o app mostra a lista, mas abrir um laudo pede conexão.
+// ---------------------------------------------------------------------
+let bancoLocal = null;
+function abrirBancoLocal() {
+  if (bancoLocal) return bancoLocal;
+  bancoLocal = new Promise((ok, falha) => {
+    const pedido = indexedDB.open('saude-em-dia', 1);
+    pedido.onupgradeneeded = () => pedido.result.createObjectStore('dados');
+    pedido.onsuccess = () => ok(pedido.result);
+    pedido.onerror = () => falha(pedido.error);
+  });
+  return bancoLocal;
+}
+async function operacaoLocal(modo, acao) {
+  try {
+    const db = await abrirBancoLocal();
+    return await new Promise((ok, falha) => {
+      const tx = db.transaction('dados', modo);
+      const r = acao(tx.objectStore('dados'));
+      tx.oncomplete = () => ok(r?.result);
+      tx.onerror = () => falha(tx.error);
+    });
+  } catch { return null; } // navegador sem IndexedDB: o app funciona só online
+}
+const lerLocal = (chave) => operacaoLocal('readonly', l => l.get(chave));
+const gravarLocal = (chave, valor) => operacaoLocal('readwrite', l => l.put(valor, chave));
+const limparLocal = () => operacaoLocal('readwrite', l => l.clear());
+
+// ---------------------------------------------------------------------
+// Leitura do banco
+// ---------------------------------------------------------------------
+async function lerTabela(tabela, ordem, asc = false) {
+  const { data, error } = await sb.from(tabela).select('*').order(ordem, { ascending: asc }).limit(5000);
+  if (error) throw error;
+  return data;
+}
+
+/** Só o relatório mais recente (as versões antigas ficam guardadas no banco). */
+async function lerUltimoRelatorio() {
+  const { data, error } = await sb.from('relatorios').select('*')
+    .order('atualizado_em', { ascending: false }).order('criado_em', { ascending: false }).limit(1);
+  if (error) throw error;
+  return data;
+}
+
+async function atualizarDados() {
+  const [exames, arquivos, medidas, remedios, relatorios] = await Promise.all([
+    lerTabela('exames', 'data'),
+    lerTabela('exame_arquivos', 'ordem', true),
+    lerTabela('medidas', 'data'),
+    lerTabela('remedios', 'ordem', true),
+    lerUltimoRelatorio()
+  ]);
+  estado.dados = { exames, arquivos, medidas, remedios, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
+  estado.semConexao = false;
+  await gravarLocal('colecao', { ...estado.dados, usuario_id: estado.usuario.id, email: estado.usuario.email });
+  mostrarFaixa();
+}
+
+/** Depois de gravar algo: relê tudo (os dados são pequenos). */
+async function recarregar() {
+  await comLimite(atualizarDados(), 20000);
+}
+
+function precisaInternet() {
+  if (estado.semConexao) {
+    alert(estado.semSessao ? 'Sua sessão venceu. Entre de novo com internet para alterar dados.' : 'Sem internet agora. Para gravar, conecte-se.');
+    return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------
+// Login
+// ---------------------------------------------------------------------
+function telaLogin(erro) {
+  topo.hidden = true; rodape.hidden = true;
+  mostrar(el('section', { class: 'login' },
+    el('h1', { text: 'Saúde em dia' }),
+    el('p', { text: 'Exames, IMC e remédios num só lugar.' }),
+    erro ? el('p', { class: 'erro', text: erro }) : null,
+    el('button', {
+      class: 'botao principal', type: 'button',
+      onclick: async (ev) => {
+        ev.currentTarget.disabled = true;
+        const { error } = await sb.auth.signInWithOAuth({
+          provider: 'google',
+          options: { redirectTo: location.origin + location.pathname }
+        });
+        if (error) telaLogin(erroAmigavel(error));
+      }
+    }, 'Entrar com Google')
+  ));
+}
+
+// ---------------------------------------------------------------------
+// Regras de cálculo (IMC e cintura/altura)
+// Referências usadas no painel do projeto: faixas da OMS para adultos e
+// relação cintura/altura menor que 0,5 (NICE). São triagem, não diagnóstico.
+// ---------------------------------------------------------------------
+function faixaImc(imc) {
+  if (imc == null) return '';
+  if (imc < 18.5) return 'abaixo de 18,5 (abaixo da faixa adequada da OMS)';
+  if (imc < 25) return 'faixa adequada da OMS (18,5 a 24,9)';
+  if (imc < 30) return 'faixa de sobrepeso da OMS (25 a 29,9)';
+  return 'faixa de obesidade da OMS (30 ou mais)';
+}
+function faixaCinturaAltura(ca) {
+  if (ca == null) return '';
+  return ca < 0.5 ? 'abaixo de 0,5 (meta do NICE)' : '0,5 ou mais (acima da meta do NICE, menor que 0,5)';
+}
+
+// ---------------------------------------------------------------------
+// Início
+// ---------------------------------------------------------------------
+function telaInicio() {
+  const { exames, medidas, remedios } = estado.dados;
+  const ultima = medidas[0];
+  const anterior = medidas[1];
+  const emUso = remedios.filter(r => r.em_uso);
+  const lembrete = !ultima || diasDesde(ultima.data) >= DIAS_LEMBRETE_MEDIDAS;
+
+  mostrar(
+    el('h1', { text: 'Olá' + (nomeCurto() ? ', ' + nomeCurto() : '') }),
+    lembrete ? el('div', { class: 'faixa', role: 'status' },
+      ultima ? `Última medição em ${dataBr(ultima.data)} (há ${diasDesde(ultima.data)} dias). Hora de registrar peso, altura e cintura. `
+             : 'Nenhuma medição ainda. Registre peso, altura e cintura (na linha do umbigo). ',
+      el('a', { href: '#/medidas/nova' }, 'Registrar agora')) : null,
+    el('div', { class: 'acoes-grandes' },
+      el('a', { class: 'botao principal', href: '#/exame-novo/escanear' }, el('span', { 'aria-hidden': 'true', text: '📷' }), 'Escanear laudo'),
+      el('a', { class: 'botao', href: '#/exame-novo/arquivo' }, el('span', { 'aria-hidden': 'true', text: '📄' }), 'Enviar arquivo'),
+      el('a', { class: 'botao', href: '#/medidas/nova' }, el('span', { 'aria-hidden': 'true', text: '⚖' }), 'Registrar medidas'),
+      el('a', { class: 'botao', href: '#/compartilhar' }, el('span', { 'aria-hidden': 'true', text: '💬' }), 'Enviar no WhatsApp')
+    ),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'IMC' }),
+      ultima ? [
+        el('div', { class: 'resumo' },
+          el('div', {}, el('small', { text: 'IMC' }), el('b', { text: numeroBr(ultima.imc, 1) })),
+          el('div', {}, el('small', { text: 'Peso' }), el('b', { text: numeroBr(ultima.peso_kg, 1) + ' kg' })),
+          el('div', {}, el('small', { text: 'Cintura/altura' }), el('b', { text: ultima.cintura_altura != null ? numeroBr(ultima.cintura_altura, 2) : 'n/d' }))),
+        el('p', { class: 'suave' }, `Medição de ${dataBr(ultima.data)}. IMC na ${faixaImc(Number(ultima.imc))}.`,
+          anterior ? ` Variação desde ${dataBr(anterior.data)}: ${sinal(ultima.imc - anterior.imc)} no IMC.` : '')
+      ] : el('p', { class: 'suave', text: 'Sem medições registradas.' }),
+      el('a', { href: '#/medidas' }, 'Ver histórico')
+    ),
+    el('a', { class: 'cartao destaque', href: '#/relatorio' },
+      el('h2', { text: 'Relatório para o médico' }),
+      estado.dados.relatorio ? el('p', { class: 'sem-margem' }, `Resumo, exames, evolução e perguntas. Atualizado em ${dataBr(estado.dados.relatorio.atualizado_em)}.`)
+                             : el('p', { class: 'suave sem-margem', text: 'Ainda não importado. Abra Ajustes > Importar dados.' })),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'Exames' }),
+      exames.length ? el('p', {}, `${exames.length} exame(s). Último: ${exames[0].descricao}, ${dataBr(exames[0].data)}.`)
+                    : el('p', { class: 'suave', text: 'Nenhum exame cadastrado ainda.' }),
+      el('a', { href: '#/exames' }, 'Ver exames')
+    ),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'Remédios e suplementos' }),
+      el('p', {}, `${emUso.length} em uso.`),
+      el('a', { href: '#/remedios' }, 'Ver lista')
+    ),
+    el('p', { class: 'suave', text: 'Este app organiza informações. Não substitui avaliação médica.' })
+  );
+}
+function sinal(n) {
+  const v = Math.round(Number(n) * 10) / 10;
+  return (v > 0 ? '+' : '') + numeroBr(v, 1);
+}
+function nomeCurto() {
+  const nome = estado.usuario?.user_metadata?.full_name || estado.usuario?.user_metadata?.name || '';
+  return nome.split(' ')[0] || '';
+}
+
+// ---------------------------------------------------------------------
+// Exames: lista e detalhe
+// ---------------------------------------------------------------------
+function arquivosDoExame(id) {
+  return estado.dados.arquivos.filter(a => a.exame_id === id).sort((a, b) => a.ordem - b.ordem);
+}
+
+function telaExames() {
+  const { exames } = estado.dados;
+  const itens = [];
+  let anoAtual = null;
+  for (const x of exames) {
+    const ano = String(x.data).slice(0, 4);
+    if (ano !== anoAtual) { itens.push(el('h3', { class: 'ano', text: ano })); anoAtual = ano; }
+    const qtd = arquivosDoExame(x.id).length;
+    const [, m, d] = String(x.data).split('-');
+    itens.push(el('a', { class: 'item', href: `#/exame/${x.id}` },
+      el('div', { class: 'data' }, `${d}/${m}`, el('small', { text: ano })),
+      el('div', {}, el('div', { class: 'titulo', text: x.descricao }),
+        el('div', { class: 'info', text: [x.laboratorio, qtd ? `${qtd} arquivo(s)` : 'sem arquivo'].filter(Boolean).join(' · ') })),
+      el('span', { 'aria-hidden': 'true', text: '›' })));
+  }
+  mostrar(
+    el('h1', { text: 'Exames' }),
+    el('div', { class: 'acoes-grandes' },
+      el('a', { class: 'botao principal', href: '#/exame-novo/escanear' }, el('span', { 'aria-hidden': 'true', text: '📷' }), 'Escanear laudo'),
+      el('a', { class: 'botao', href: '#/exame-novo/arquivo' }, el('span', { 'aria-hidden': 'true', text: '📄' }), 'Enviar arquivo')),
+    exames.length ? el('div', { class: 'lista' }, itens) : el('p', { class: 'aviso', text: 'Nenhum exame ainda. Escaneie um laudo ou envie o PDF.' })
+  );
+}
+
+async function urlAssinada(caminho, segundos = 600) {
+  const { data, error } = await sb.storage.from(PASTA_LAUDOS).createSignedUrl(caminho, segundos);
+  if (error) throw error;
+  return data.signedUrl;
+}
+
+async function telaExame(id) {
+  const x = estado.dados.exames.find(e => e.id === id);
+  if (!x) return mostrar(voltar('#/exames'), el('p', { class: 'aviso', text: 'Exame não encontrado.' }));
+  const arquivos = arquivosDoExame(id);
+
+  const listaArquivos = el('div', { class: 'lista' });
+  function desenharArquivos(urls) {
+    listaArquivos.replaceChildren(...arquivos.map((a, i) => {
+      let preparado = null; // arquivo baixado, pronto para compartilhar
+      const botaoEnviar = el('button', { class: 'botao pequeno', type: 'button' }, 'Preparar para enviar');
+      botaoEnviar.addEventListener('click', async () => {
+        // O iPhone só abre o "Compartilhar" logo após um toque. Por isso
+        // são 2 toques: o 1º baixa o laudo, o 2º abre o Compartilhar.
+        if (preparado) {
+          try { await navigator.share({ files: [preparado], title: a.nome }); }
+          catch (e) { if (e?.name !== 'AbortError') alert('Este navegador não conseguiu compartilhar o arquivo. Use "Abrir" e compartilhe pela tela do laudo.'); }
+          return;
+        }
+        if (precisaInternet()) return;
+        botaoEnviar.disabled = true; botaoEnviar.textContent = 'Baixando…';
+        try {
+          const { data, error } = await sb.storage.from(PASTA_LAUDOS).download(a.caminho);
+          if (error) throw error;
+          preparado = new File([data], a.nome, { type: a.tipo });
+          if (!navigator.canShare?.({ files: [preparado] })) throw new Error('compartilhar arquivo não suportado');
+          botaoEnviar.textContent = 'Enviar (WhatsApp, e-mail…)';
+          botaoEnviar.classList.add('principal');
+        } catch (e) {
+          preparado = null;
+          botaoEnviar.textContent = 'Preparar para enviar';
+          alert(/não suportado/.test(e.message) ? 'Este navegador não compartilha arquivos. Use "Abrir" e compartilhe pela tela do laudo.' : erroAmigavel(e));
+        } finally { botaoEnviar.disabled = false; }
+      });
+      return el('div', { class: 'item arquivo' },
+        el('div', { class: 'data', text: a.tipo === 'application/pdf' ? 'PDF' : 'IMG' }),
+        el('div', {}, el('div', { class: 'titulo', text: a.nome }), el('div', { class: 'info', text: tamanhoTexto(a.bytes) })),
+        el('div', { class: 'acoes sem-margem acoes-arquivo' },
+          urls?.[i] ? el('a', { class: 'botao pequeno', href: urls[i], target: '_blank', rel: 'noopener' }, 'Abrir')
+                    : el('span', { class: 'suave', text: estado.semConexao ? 'Precisa de internet' : 'Carregando…' }),
+          botaoEnviar));
+    }));
+  }
+  desenharArquivos(null);
+
+  mostrar(
+    voltar('#/exames'),
+    el('h1', { text: x.descricao }),
+    el('p', { class: 'suave' }, dataBr(x.data), x.laboratorio ? ' · ' + x.laboratorio : ''),
+    x.observacoes ? el('p', { text: x.observacoes }) : null,
+    el('h2', { text: 'Laudo' }),
+    arquivos.length ? listaArquivos : el('p', { class: 'suave', text: 'Sem arquivo. Edite o exame para anexar.' }),
+    el('div', { class: 'acoes' },
+      el('a', { class: 'botao', href: `#/exame-editar/${x.id}` }, 'Editar ou anexar'),
+      el('button', { class: 'botao perigo', type: 'button', onclick: () => excluirExame(x) }, 'Excluir exame'))
+  );
+
+  if (arquivos.length && !estado.semConexao) {
+    try { desenharArquivos(await Promise.all(arquivos.map(a => urlAssinada(a.caminho)))); }
+    catch (e) { listaArquivos.prepend(el('p', { class: 'erro', text: erroAmigavel(e) })); }
+  }
+}
+
+async function excluirExame(x) {
+  if (precisaInternet()) return;
+  if (!confirm(`Excluir "${x.descricao}" de ${dataBr(x.data)} e o laudo anexado? Não dá para desfazer.`)) return;
+  try {
+    const caminhos = arquivosDoExame(x.id).map(a => a.caminho);
+    if (caminhos.length) {
+      const { error: e1 } = await sb.storage.from(PASTA_LAUDOS).remove(caminhos);
+      if (e1) throw e1;
+    }
+    const { error } = await sb.from('exames').delete().eq('id', x.id);
+    if (error) throw error;
+    await recarregar();
+    location.hash = '#/exames';
+  } catch (e) { alert(erroAmigavel(e)); }
+}
+
+// ---------------------------------------------------------------------
+// Scanner: cada foto vira uma página; no fim, as páginas viram 1 PDF
+// montado no próprio aparelho (nada é enviado antes de salvar).
+// No iPhone, a câmera devolve só 1 foto por vez; o app vai juntando.
+// ---------------------------------------------------------------------
+async function carregarImagem(arquivo) {
+  if ('createImageBitmap' in window) {
+    try { return await createImageBitmap(arquivo, { imageOrientation: 'from-image' }); } catch { /* tenta pelo <img> */ }
+  }
+  const url = URL.createObjectURL(arquivo);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/** Reduz a foto para no máximo 2000 px e devolve um JPEG. */
+async function paginaDaFoto(arquivo) {
+  const img = await carregarImagem(arquivo);
+  const w0 = img.width, h0 = img.height;
+  const escala = Math.min(1, LADO_MAX_PAGINA / Math.max(w0, h0));
+  const w = Math.round(w0 * escala), h = Math.round(h0 * escala);
+  const tela = document.createElement('canvas');
+  tela.width = w; tela.height = h;
+  const ctx = tela.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  img.close?.();
+  const blob = await new Promise(ok => tela.toBlob(ok, 'image/jpeg', QUALIDADE_PAGINA));
+  if (!blob) throw new Error('Não foi possível ler a foto');
+  return { blob, w, h, url: URL.createObjectURL(blob) };
+}
+
+/**
+ * Monta um PDF simples com 1 imagem JPEG por página (formato PDF 1.4).
+ * Largura da página: 595 pontos (A4); altura proporcional à foto.
+ */
+async function montarPdf(paginas) {
+  const cod = new TextEncoder();
+  const partes = [];
+  let tamanho = 0;
+  const offsets = [];
+  const add = (p) => { const b = typeof p === 'string' ? cod.encode(p) : p; partes.push(b); tamanho += b.length; };
+  const objeto = (n, corpo) => { offsets[n] = tamanho; add(`${n} 0 obj\n`); corpo(); add('\nendobj\n'); };
+
+  add('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const qtd = paginas.length;
+  // Objetos: 1 catálogo, 2 árvore de páginas, depois 3 por página (página, imagem, conteúdo).
+  const idsPaginas = paginas.map((_, i) => 3 + i * 3);
+  objeto(1, () => add('<< /Type /Catalog /Pages 2 0 R >>'));
+  objeto(2, () => add(`<< /Type /Pages /Count ${qtd} /Kids [${idsPaginas.map(i => i + ' 0 R').join(' ')}] >>`));
+  for (let i = 0; i < qtd; i++) {
+    const p = paginas[i];
+    const n = 3 + i * 3;
+    const largura = 595;
+    const altura = Math.round(595 * p.h / p.w);
+    const jpeg = new Uint8Array(await p.blob.arrayBuffer());
+    const conteudo = `q ${largura} 0 0 ${altura} 0 0 cm /Im0 Do Q`;
+    objeto(n, () => add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${largura} ${altura}] /Resources << /XObject << /Im0 ${n + 1} 0 R >> >> /Contents ${n + 2} 0 R >>`));
+    objeto(n + 1, () => {
+      add(`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`);
+      add(jpeg);
+      add('\nendstream');
+    });
+    objeto(n + 2, () => add(`<< /Length ${conteudo.length} >>\nstream\n${conteudo}\nendstream`));
+  }
+  const total = 3 + qtd * 3;
+  const inicioXref = tamanho;
+  let xref = `xref\n0 ${total}\n0000000000 65535 f \n`;
+  for (let n = 1; n < total; n++) xref += String(offsets[n]).padStart(10, '0') + ' 00000 n \n';
+  add(xref);
+  add(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${inicioXref}\n%%EOF\n`);
+  return new Blob(partes, { type: 'application/pdf' });
+}
+
+// ---------------------------------------------------------------------
+// Nome do arquivo no padrão da pasta Exames: AAAA-MM-DD_Descrição.pdf
+// ---------------------------------------------------------------------
+const PADRAO_NOME = /^(\d{4})-(\d{2})-(\d{2})_(.+?)(\.(pdf|jpe?g|png|webp))+$/i;
+function lerNomePadrao(nome) {
+  const m = PADRAO_NOME.exec(String(nome || '').trim());
+  if (!m) return null;
+  const data = `${m[1]}-${m[2]}-${m[3]}`;
+  if (Number.isNaN(new Date(data).getTime())) return null;
+  return { data, descricao: m[4].trim().slice(0, 120) };
+}
+function limparNome(t) { return String(t).replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120); }
+function nomeDoArquivo(data, descricao, extensao, parte = 0) {
+  return `${data}_${limparNome(descricao)}${parte ? ` (${parte + 1})` : ''}.${extensao}`;
+}
+function tipoDoArquivo(f) {
+  if (TIPOS_ACEITOS.includes(f.type)) return f.type;
+  const ext = String(f.name).split('.').pop().toLowerCase();
+  return { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[ext] || null;
+}
+const extensaoDoTipo = (t) => ({ 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[t]);
+
+/** Envia 1 arquivo para a pasta laudos e registra no banco. */
+async function enviarArquivo(exameId, blob, nome, tipo, ordem) {
+  const id = crypto.randomUUID();
+  // O caminho usa só letras sem acento (exigência do Storage); o nome
+  // legível (com acentos) fica na tabela exame_arquivos.
+  const caminho = `${estado.usuario.id}/${exameId}/${id}.${extensaoDoTipo(tipo)}`;
+  const { error } = await sb.storage.from(PASTA_LAUDOS).upload(caminho, blob, { contentType: tipo, upsert: false });
+  if (error) throw error;
+  const { error: e2 } = await sb.from('exame_arquivos').insert({ id, exame_id: exameId, caminho, nome, tipo, bytes: blob.size, ordem });
+  if (e2) {
+    await sb.storage.from(PASTA_LAUDOS).remove([caminho]); // não deixa arquivo solto
+    throw e2;
+  }
+}
+
+// ---------------------------------------------------------------------
+// Novo exame / editar exame
+// modo: 'escanear' (câmera, vira PDF) ou 'arquivo' (PDF ou imagem)
+// ---------------------------------------------------------------------
+function limparRascunho() {
+  for (const p of estado.rascunho?.paginas || []) URL.revokeObjectURL(p.url);
+  estado.rascunho = null;
+}
+
+async function telaFormularioExame(modo, idEditar = null) {
+  if (estado.semConexao) {
+    return mostrar(voltar('#/exames'), el('h1', { text: 'Precisa de internet' }),
+      el('p', { class: 'aviso', text: 'Para cadastrar exames e enviar laudos, conecte-se. Ver a lista funciona normalmente.' }));
+  }
+  const existente = idEditar ? estado.dados.exames.find(e => e.id === idEditar) : null;
+  if (idEditar && !existente) return mostrar(voltar('#/exames'), el('p', { class: 'aviso', text: 'Exame não encontrado.' }));
+  limparRascunho();
+  estado.rascunho = { paginas: [], arquivos: [] };
+  const r = estado.rascunho;
+  let modoAtual = modo === 'arquivo' ? 'arquivo' : 'escanear';
+
+  const campoData = el('input', { id: 'f-data', type: 'date', required: true, max: hojeIso(), value: existente?.data || hojeIso() });
+  const campoDesc = el('input', { id: 'f-desc', type: 'text', required: true, maxlength: 120, placeholder: 'Ex.: Laboratoriais, Ultrassom abdômen total', value: existente?.descricao || '' });
+  const campoLab = el('input', { id: 'f-lab', type: 'text', maxlength: 120, placeholder: 'Opcional', value: existente?.laboratorio || '' });
+  const campoObs = el('textarea', { id: 'f-obs', maxlength: 2000, placeholder: 'Opcional (ex.: pedido do Dr. ..., em jejum)' });
+  campoObs.value = existente?.observacoes || '';
+
+  // Câmera: 1 foto por toque (o iPhone não junta várias). Fototeca: várias.
+  const entradaCamera = el('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'arquivo-oculto', id: 'f-camera' });
+  const entradaFotos = el('input', { type: 'file', accept: 'image/*', multiple: true, class: 'arquivo-oculto', id: 'f-fotos' });
+  const entradaArquivos = el('input', { type: 'file', accept: 'application/pdf,image/jpeg,image/png,image/webp,.pdf', multiple: true, class: 'arquivo-oculto', id: 'f-arquivos' });
+  const areaPaginas = el('div', { class: 'paginas' });
+  const areaArquivos = el('ul', { class: 'arquivos-escolhidos' });
+  const avisoLote = el('div');
+  const status = el('p', { class: 'suave', role: 'status' });
+  const barra = el('div', { class: 'progresso', hidden: true }, el('div'));
+
+  async function adicionarFotos(lista) {
+    status.textContent = 'Preparando página…';
+    for (const f of lista) {
+      if (r.paginas.length >= MAX_PAGINAS) { alert(`Máximo de ${MAX_PAGINAS} páginas por exame.`); break; }
+      try { r.paginas.push(await paginaDaFoto(f)); }
+      catch { alert(`Não foi possível ler a foto "${f.name}". Tente outra.`); }
+    }
+    status.textContent = '';
+    desenharPaginas();
+  }
+  entradaCamera.addEventListener('change', () => { adicionarFotos([...entradaCamera.files]); entradaCamera.value = ''; });
+  entradaFotos.addEventListener('change', () => { adicionarFotos([...entradaFotos.files]); entradaFotos.value = ''; });
+  entradaArquivos.addEventListener('change', () => {
+    for (const f of entradaArquivos.files) {
+      const tipo = tipoDoArquivo(f);
+      if (!tipo) { alert(`"${f.name}": tipo não aceito. Use PDF, JPG, PNG ou WEBP.`); continue; }
+      if (f.size > LIMITE_ARQUIVO) { alert(`"${f.name}" tem ${tamanhoTexto(f.size)}; o limite é 20 MB.`); continue; }
+      r.arquivos.push(f);
+    }
+    entradaArquivos.value = '';
+    // Um arquivo no padrão AAAA-MM-DD_Descrição preenche data e descrição.
+    const padrao = r.arquivos.length === 1 ? lerNomePadrao(r.arquivos[0].name) : null;
+    if (padrao && !existente) { campoData.value = padrao.data; campoDesc.value = padrao.descricao; }
+    desenharArquivos();
+  });
+
+  function desenharPaginas() {
+    areaPaginas.replaceChildren(...r.paginas.map((p, i) => el('div', { class: 'pagina' },
+      el('img', { src: p.url, alt: `Página ${i + 1}` }),
+      el('span', { class: 'num', text: String(i + 1) }),
+      el('button', { class: 'tirar', type: 'button', 'aria-label': `Tirar página ${i + 1}`, onclick: () => { URL.revokeObjectURL(p.url); r.paginas.splice(i, 1); desenharPaginas(); } }, '✕'))));
+    status.textContent = r.paginas.length ? `${r.paginas.length} página(s). Fotografe a próxima ou salve.` : '';
+  }
+  function desenharArquivos() {
+    areaArquivos.replaceChildren(...r.arquivos.map((f, i) => el('li', {},
+      `${f.name} (${tamanhoTexto(f.size)}) `,
+      el('button', { class: 'botao pequeno', type: 'button', onclick: () => { r.arquivos.splice(i, 1); desenharArquivos(); } }, 'Tirar'))));
+    // Vários arquivos já no padrão da pasta Exames: oferece 1 exame por arquivo.
+    const todosNoPadrao = !existente && r.arquivos.length > 1 && r.arquivos.every(f => lerNomePadrao(f.name));
+    avisoLote.replaceChildren(todosNoPadrao ? el('div', { class: 'faixa' },
+      `Os ${r.arquivos.length} arquivos estão no padrão AAAA-MM-DD_Descrição. `,
+      el('button', { class: 'botao pequeno principal', type: 'button', onclick: () => salvarEmLote() }, `Criar ${r.arquivos.length} exames, 1 por arquivo`)) : '');
+  }
+
+  const blocoEscanear = el('div', {},
+    el('p', { class: 'suave', text: 'Fotografe cada página com boa luz, de cima, com a folha inteira na tela. As páginas viram um único PDF.' }),
+    el('div', { class: 'acoes topo-0' },
+      el('label', { class: 'botao principal', for: 'f-camera' }, '📷 Fotografar página'),
+      el('label', { class: 'botao', for: 'f-fotos' }, '🖼 Escolher fotos')),
+    entradaCamera, entradaFotos, areaPaginas);
+  const blocoArquivo = el('div', {},
+    el('p', { class: 'suave', text: 'PDF ou imagem, até 20 MB cada. No notebook dá para escolher vários de uma vez.' }),
+    el('label', { class: 'botao principal', for: 'f-arquivos' }, '📄 Escolher arquivo(s)'),
+    entradaArquivos, areaArquivos, avisoLote);
+  const abaEscanear = el('button', { class: 'botao pequeno', type: 'button' }, 'Escanear');
+  const abaArquivo = el('button', { class: 'botao pequeno', type: 'button' }, 'Arquivo');
+  function trocarModo(m) {
+    modoAtual = m;
+    blocoEscanear.hidden = m !== 'escanear';
+    blocoArquivo.hidden = m !== 'arquivo';
+    abaEscanear.classList.toggle('principal', m === 'escanear');
+    abaArquivo.classList.toggle('principal', m === 'arquivo');
+  }
+  abaEscanear.addEventListener('click', () => trocarModo('escanear'));
+  abaArquivo.addEventListener('click', () => trocarModo('arquivo'));
+  trocarModo(modoAtual);
+
+  const botaoSalvar = el('button', { class: 'botao principal', type: 'submit' }, existente ? 'Salvar alterações' : 'Salvar exame');
+  const form = el('form', { novalidate: true },
+    el('div', { class: 'linha-campos' },
+      el('div', { class: 'campo' }, el('label', { for: 'f-data', text: 'Data do exame (coleta)' }), campoData),
+      el('div', { class: 'campo' }, el('label', { for: 'f-lab', text: 'Laboratório ou clínica' }), campoLab)),
+    el('div', { class: 'campo' }, el('label', { for: 'f-desc', text: 'Descrição' }), campoDesc),
+    el('div', { class: 'campo' }, el('label', { for: 'f-obs', text: 'Observações' }), campoObs),
+    el('h2', { text: existente ? 'Anexar mais arquivos' : 'Laudo' }),
+    el('div', { class: 'acoes topo-0' }, abaEscanear, abaArquivo),
+    blocoEscanear, blocoArquivo,
+    barra, status,
+    el('div', { class: 'acoes' }, botaoSalvar, el('a', { class: 'botao', href: existente ? `#/exame/${existente.id}` : '#/exames' }, 'Cancelar')));
+
+  function progresso(feito, total) {
+    barra.hidden = false;
+    barra.firstChild.style.width = Math.round(100 * feito / Math.max(1, total)) + '%';
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const data = campoData.value;
+    const descricao = campoDesc.value.trim();
+    if (!data || data > hojeIso()) return alert('Informe a data do exame (não pode ser no futuro).');
+    if (!descricao) return alert('Informe a descrição do exame.');
+    const temPaginas = modoAtual === 'escanear' && r.paginas.length;
+    const temArquivos = modoAtual === 'arquivo' && r.arquivos.length;
+    if (!existente && !temPaginas && !temArquivos && !confirm('Salvar o exame sem laudo anexado?')) return;
+    botaoSalvar.disabled = true;
+    try {
+      const campos = { data, descricao, laboratorio: campoLab.value.trim() || null, observacoes: campoObs.value.trim() || null };
+      let exameId = existente?.id;
+      if (existente) {
+        const { error } = await sb.from('exames').update(campos).eq('id', exameId);
+        if (error) throw error;
+      } else {
+        const { data: novo, error } = await sb.from('exames').insert(campos).select('id').single();
+        if (error) throw error;
+        exameId = novo.id;
+      }
+      let ordem = arquivosDoExame(exameId).length;
+      if (temPaginas) {
+        status.textContent = 'Montando o PDF…';
+        const pdf = await montarPdf(r.paginas);
+        if (pdf.size > LIMITE_ARQUIVO) throw new Error('payload too large');
+        status.textContent = `Enviando PDF (${tamanhoTexto(pdf.size)})…`;
+        progresso(0, 1);
+        await enviarArquivo(exameId, pdf, nomeDoArquivo(data, descricao, 'pdf', ordem), 'application/pdf', ordem);
+        progresso(1, 1);
+      }
+      if (temArquivos) {
+        for (let i = 0; i < r.arquivos.length; i++) {
+          const f = r.arquivos[i];
+          const tipo = tipoDoArquivo(f);
+          status.textContent = `Enviando ${i + 1} de ${r.arquivos.length} (${tamanhoTexto(f.size)})…`;
+          progresso(i, r.arquivos.length);
+          await enviarArquivo(exameId, f, nomeDoArquivo(data, descricao, extensaoDoTipo(tipo), ordem), tipo, ordem);
+          ordem++;
+        }
+        progresso(1, 1);
+      }
+      limparRascunho();
+      await recarregar();
+      location.hash = `#/exame/${exameId}`;
+    } catch (e) {
+      status.textContent = '';
+      alert(erroAmigavel(e));
+      botaoSalvar.disabled = false;
+      // Se o exame foi criado mas o envio falhou, ele aparece na lista e
+      // o laudo pode ser anexado depois em "Editar ou anexar".
+      recarregar().catch(() => {});
+    }
+  });
+
+  async function salvarEmLote() {
+    const lista = [...r.arquivos];
+    if (!confirm(`Criar ${lista.length} exames, usando a data e a descrição do nome de cada arquivo?`)) return;
+    botaoSalvar.disabled = true;
+    let feitos = 0;
+    try {
+      for (const f of lista) {
+        const { data, descricao } = lerNomePadrao(f.name);
+        const tipo = tipoDoArquivo(f);
+        status.textContent = `Enviando ${feitos + 1} de ${lista.length}: ${f.name}`;
+        progresso(feitos, lista.length);
+        const { data: novo, error } = await sb.from('exames').insert({ data, descricao }).select('id').single();
+        if (error) throw error;
+        await enviarArquivo(novo.id, f, nomeDoArquivo(data, descricao, extensaoDoTipo(tipo)), tipo, 0);
+        feitos++;
+        r.arquivos.splice(r.arquivos.indexOf(f), 1);
+      }
+      progresso(1, 1);
+      limparRascunho();
+      await recarregar();
+      location.hash = '#/exames';
+    } catch (e) {
+      alert(`${feitos} de ${lista.length} enviados. ${erroAmigavel(e)}`);
+      botaoSalvar.disabled = false;
+      desenharArquivos();
+      recarregar().catch(() => {});
+    }
+  }
+
+  mostrar(voltar(existente ? `#/exame/${existente.id}` : '#/exames', '← Cancelar'),
+    el('h1', { text: existente ? 'Editar exame' : 'Novo exame' }), form);
+}
+
+// ---------------------------------------------------------------------
+// Medidas (IMC)
+// ---------------------------------------------------------------------
+function telaMedidas() {
+  const { medidas } = estado.dados;
+  const linhas = medidas.map((m, i) => {
+    const anterior = medidas[i + 1];
+    return el('tr', {},
+      el('td', {}, el('a', { href: `#/medidas/editar/${m.id}` }, dataBr(m.data))),
+      el('td', { class: 'num', text: numeroBr(m.peso_kg, 1) }),
+      el('td', { class: 'num', text: numeroBr(m.altura_m, 2) }),
+      el('td', { class: 'num', text: numeroBr(m.imc, 1) }),
+      el('td', { class: 'num', text: anterior ? sinal(m.imc - anterior.imc) : '' }),
+      el('td', { class: 'num', text: m.cintura_cm != null ? numeroBr(m.cintura_cm, 1) : '' }),
+      el('td', { class: 'num', text: m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : '' }));
+  });
+  mostrar(
+    el('h1', { text: 'IMC e cintura' }),
+    el('a', { class: 'botao principal largo', href: '#/medidas/nova' }, '⚖ Registrar medidas'),
+    medidas.length ? el('div', { class: 'cartao tabela-rolagem mt' },
+      el('table', {},
+        el('thead', {}, el('tr', {}, ...['Data', 'Peso (kg)', 'Altura (m)', 'IMC', 'Variação', 'Cintura (cm)', 'Cintura/altura']
+          .map((t, i) => el('th', { class: i ? 'num' : null, text: t })))),
+        el('tbody', {}, linhas)))
+      : el('p', { class: 'aviso', text: 'Sem registros. A meta é uma medição a cada 3 meses.' }),
+    el('p', { class: 'suave', text: 'IMC = peso (kg) ÷ altura (m)². Faixas da OMS para adultos: 18,5 a 24,9 adequado, 25 a 29,9 sobrepeso, 30 ou mais obesidade. Cintura medida na linha do umbigo; o NICE orienta cintura/altura menor que 0,5. São referências de triagem, não diagnóstico. Toque na data para corrigir ou excluir.' })
+  );
+}
+
+function telaFormularioMedidas(idEditar = null) {
+  if (estado.semConexao) return mostrar(voltar('#/medidas'), el('p', { class: 'aviso', text: 'Sem internet agora. Para registrar medidas, conecte-se.' }));
+  const existente = idEditar ? estado.dados.medidas.find(m => m.id === idEditar) : null;
+  const ultima = estado.dados.medidas[0];
+  const campoData = el('input', { id: 'm-data', type: 'date', max: hojeIso(), value: existente?.data || hojeIso() });
+  const campoPeso = el('input', { id: 'm-peso', type: 'text', inputmode: 'decimal', placeholder: 'Ex.: 82,4', value: existente ? numeroBr(existente.peso_kg, 1) : '' });
+  const campoAltura = el('input', { id: 'm-altura', type: 'text', inputmode: 'decimal', placeholder: 'Ex.: 1,75', value: existente ? numeroBr(existente.altura_m, 2) : (ultima ? numeroBr(ultima.altura_m, 2) : '') });
+  const campoCintura = el('input', { id: 'm-cintura', type: 'text', inputmode: 'decimal', placeholder: 'Ex.: 94', value: existente?.cintura_cm != null ? numeroBr(existente.cintura_cm, 1) : '' });
+  const campoObs = el('input', { id: 'm-obs', type: 'text', maxlength: 500, placeholder: 'Opcional (ex.: em jejum, de manhã)', value: existente?.observacoes || '' });
+  const previa = el('p', { class: 'suave', role: 'status' });
+
+  function calcular() {
+    const peso = lerNumero(campoPeso.value), altura = lerNumero(campoAltura.value), cintura = lerNumero(campoCintura.value);
+    if (!peso || !altura) { previa.textContent = ''; return; }
+    const imc = peso / (altura * altura);
+    previa.textContent = `IMC ${numeroBr(imc, 1)}: ${faixaImc(imc)}.` +
+      (cintura ? ` Cintura/altura ${numeroBr(cintura / (altura * 100), 2)}: ${faixaCinturaAltura(cintura / (altura * 100))}.` : '');
+  }
+  for (const c of [campoPeso, campoAltura, campoCintura]) c.addEventListener('input', calcular);
+  calcular();
+
+  const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar');
+  const form = el('form', { novalidate: true },
+    el('div', { class: 'campo' }, el('label', { for: 'm-data', text: 'Data da pesagem' }), campoData),
+    el('div', { class: 'linha-campos' },
+      el('div', { class: 'campo' }, el('label', { for: 'm-peso', text: 'Peso (kg)' }), campoPeso),
+      el('div', { class: 'campo' }, el('label', { for: 'm-altura', text: 'Altura (m)' }), campoAltura),
+      el('div', { class: 'campo' }, el('label', { for: 'm-cintura', text: 'Cintura (cm)' }), campoCintura, el('small', { text: 'Na linha do umbigo' }))),
+    el('div', { class: 'campo' }, el('label', { for: 'm-obs', text: 'Observações' }), campoObs),
+    previa,
+    el('div', { class: 'acoes' }, botao,
+      existente ? el('button', { class: 'botao perigo', type: 'button', onclick: excluir }, 'Excluir') : null,
+      el('a', { class: 'botao', href: '#/medidas' }, 'Cancelar')));
+
+  async function excluir() {
+    if (!confirm(`Excluir a medição de ${dataBr(existente.data)}?`)) return;
+    try {
+      const { error } = await sb.from('medidas').delete().eq('id', existente.id);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/medidas';
+    } catch (e) { alert(erroAmigavel(e)); }
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const peso = lerNumero(campoPeso.value), altura = lerNumero(campoAltura.value), cintura = lerNumero(campoCintura.value);
+    if (!campoData.value || campoData.value > hojeIso()) return alert('Informe a data (não pode ser no futuro).');
+    if (!peso || peso < 20 || peso > 400) return alert('Peso inválido. Use kg, ex.: 82,4');
+    if (!altura || altura < 1 || altura > 2.5) return alert('Altura inválida. Use metros, ex.: 1,75');
+    if (cintura !== null && (cintura < 40 || cintura > 250)) return alert('Cintura inválida. Use cm, ex.: 94');
+    if (!cintura && !confirm('Salvar sem a cintura? Ela mostra a gordura da barriga, que o IMC não mostra.')) return;
+    botao.disabled = true;
+    try {
+      const campos = { data: campoData.value, peso_kg: peso, altura_m: altura, cintura_cm: cintura, observacoes: campoObs.value.trim() || null };
+      const { error } = existente ? await sb.from('medidas').update(campos).eq('id', existente.id)
+                                  : await sb.from('medidas').insert(campos);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/medidas';
+    } catch (e) { alert(erroAmigavel(e)); botao.disabled = false; }
+  });
+
+  mostrar(voltar('#/medidas', '← Cancelar'), el('h1', { text: existente ? 'Corrigir medição' : 'Registrar medidas' }), form);
+}
+
+// ---------------------------------------------------------------------
+// Remédios e suplementos
+// ---------------------------------------------------------------------
+
+function cartaoRemedio(r) {
+  const linhas = [['Dose', r.dose], ['Horário', r.horario], ['Frequência', r.frequencia], ['Desde', r.desde], ['Até', r.ate], ['Origem', r.origem], ['Obs.', r.observacoes]]
+    .filter(([, v]) => v);
+  return el('a', { class: 'cartao remedio', href: `#/remedio/${r.id}` },
+    el('h3', {}, r.nome, ' ', el('span', { class: 'selo', text: r.tipo === 'remedio' ? 'Remédio' : 'Suplemento' })),
+    r.descricao ? el('p', { class: 'suave sem-margem', text: r.descricao }) : null,
+    el('dl', {}, linhas.map(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])));
+}
+
+function telaRemedios() {
+  const { remedios } = estado.dados;
+  const emUso = remedios.filter(r => r.em_uso);
+  const antes = remedios.filter(r => !r.em_uso);
+  mostrar(
+    el('h1', { text: 'Remédios e suplementos' }),
+    el('div', { class: 'acoes topo-0' },
+      el('a', { class: 'botao principal', href: '#/remedio/novo' }, '+ Adicionar'),
+      el('button', { class: 'botao', type: 'button', onclick: baixarMarkdownRemedios }, 'Baixar .md'),
+      !remedios.length ? el('a', { class: 'botao', href: '#/ajustes' }, 'Importar lista') : null),
+    estado.dados.relatorio?.conteudo?.remedios?.nota ? el('p', { class: 'faixa', text: estado.dados.relatorio.conteudo.remedios.nota }) : null,
+    el('h2', { text: `Em uso (${emUso.length})` }),
+    emUso.length ? emUso.map(cartaoRemedio) : el('p', { class: 'suave', text: 'Nada em uso registrado.' }),
+    antes.length ? [el('h2', { text: `Uso anterior (${antes.length})` }), antes.map(cartaoRemedio)] : null,
+    el('p', { class: 'suave', text: 'Esta é a lista oficial. O arquivo "Remédios e suplementos.md" do notebook se atualiza sozinho em até 15 minutos (com o notebook ligado). O app só registra o que você informa; iniciar, parar ou mudar dose é decisão do seu médico.' })
+  );
+}
+
+/**
+ * "Remédios e suplementos.md": o texto é montado pelo banco (função
+ * remedios_md, script 03), a mesma que atualiza sozinha o arquivo da
+ * pasta do notebook. Assim o botão e o arquivo saem sempre iguais.
+ */
+async function baixarMarkdownRemedios() {
+  if (precisaInternet()) return;
+  try {
+    const { data, error } = await sb.rpc('remedios_md');
+    if (error) throw error;
+    await entregarArquivo(new Blob([data], { type: 'text/markdown' }), 'Remédios e suplementos.md');
+  } catch (e) { alert(erroAmigavel(e)); }
+}
+
+/** Entrega um arquivo gerado: menu Compartilhar (iPhone) ou download (Windows). */
+async function entregarArquivo(blob, nome) {
+  const arquivo = new File([blob], nome, { type: blob.type });
+  if (/iPhone|iPad|Android/i.test(navigator.userAgent) && navigator.canShare?.({ files: [arquivo] })) {
+    try { await navigator.share({ files: [arquivo] }); return; } catch (e) { if (e?.name === 'AbortError') return; }
+  }
+  const a = el('a', { download: nome });
+  a.href = URL.createObjectURL(blob);
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function telaFormularioRemedio(id) {
+  if (estado.semConexao) {
+    const r = estado.dados.remedios.find(x => x.id === id);
+    return mostrar(voltar('#/remedios'), r ? cartaoRemedio(r) : null, el('p', { class: 'aviso', text: 'Sem internet agora. Para alterar, conecte-se.' }));
+  }
+  const existente = id === 'novo' ? null : estado.dados.remedios.find(x => x.id === id);
+  if (id !== 'novo' && !existente) return mostrar(voltar('#/remedios'), el('p', { class: 'aviso', text: 'Item não encontrado.' }));
+  const campos = {};
+  const campo = (chave, rotulo, props = {}) => {
+    const c = el(props.longo ? 'textarea' : 'input', { id: 'r-' + chave, type: props.longo ? null : 'text', maxlength: props.max || 120, placeholder: props.dica || '' });
+    c.value = existente?.[chave] || props.padrao || '';
+    campos[chave] = c;
+    return el('div', { class: 'campo' }, el('label', { for: 'r-' + chave, text: rotulo }), c);
+  };
+  const tipo = el('select', { id: 'r-tipo' }, el('option', { value: 'remedio', text: 'Remédio' }), el('option', { value: 'suplemento', text: 'Suplemento' }));
+  tipo.value = existente?.tipo || 'suplemento';
+  const emUso = el('select', { id: 'r-uso' }, el('option', { value: 'sim', text: 'Em uso' }), el('option', { value: 'nao', text: 'Uso anterior (parou)' }));
+  emUso.value = existente && !existente.em_uso ? 'nao' : 'sim';
+
+  const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar');
+  const form = el('form', { novalidate: true },
+    campo('nome', 'Nome', { dica: 'Ex.: Creatina Soldiers' }),
+    campo('descricao', 'Para que serve ou composição', { max: 200, dica: 'Opcional (ex.: antidepressivo)' }),
+    el('div', { class: 'linha-campos' },
+      el('div', { class: 'campo' }, el('label', { for: 'r-tipo', text: 'Tipo' }), tipo),
+      el('div', { class: 'campo' }, el('label', { for: 'r-uso', text: 'Situação' }), emUso)),
+    el('div', { class: 'linha-campos' },
+      campo('dose', 'Dose', { dica: 'Ex.: 3 g' }),
+      campo('horario', 'Horário', { max: 60, dica: 'Ex.: Manhã' }),
+      campo('frequencia', 'Frequência', { max: 60, dica: 'Ex.: Todo dia' })),
+    el('div', { class: 'linha-campos' },
+      campo('desde', 'Desde', { dica: 'Ex.: 03/11/2026' }),
+      campo('ate', 'Até', { dica: 'Se parou' })),
+    campo('origem', 'Origem', { max: 200, dica: 'Ex.: Por conta própria / Dr. ...' }),
+    campo('observacoes', 'Observações', { longo: true, max: 1500 }),
+    el('div', { class: 'acoes' }, botao,
+      existente ? el('button', { class: 'botao perigo', type: 'button', onclick: excluir }, 'Excluir') : null,
+      el('a', { class: 'botao', href: '#/remedios' }, 'Cancelar')));
+
+  // Ao marcar "parou", sugere a data de hoje no campo "Até".
+  emUso.addEventListener('change', () => { if (emUso.value === 'nao' && !campos.ate.value) campos.ate.value = dataBr(hojeIso()); });
+
+  async function excluir() {
+    if (!confirm(`Excluir "${existente.nome}"? Para guardar o histórico, prefira marcar "Uso anterior".`)) return;
+    try {
+      const { error } = await sb.from('remedios').delete().eq('id', existente.id);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/remedios';
+    } catch (e) { alert(erroAmigavel(e)); }
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const valores = Object.fromEntries(Object.entries(campos).map(([k, c]) => [k, c.value.trim() || null]));
+    if (!valores.nome) return alert('Informe o nome.');
+    valores.tipo = tipo.value;
+    valores.em_uso = emUso.value === 'sim';
+    botao.disabled = true;
+    try {
+      if (!existente) valores.ordem = estado.dados.remedios.length;
+      const { error } = existente ? await sb.from('remedios').update(valores).eq('id', existente.id)
+                                  : await sb.from('remedios').insert(valores);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/remedios';
+    } catch (e) { alert(erroAmigavel(e)); botao.disabled = false; }
+  });
+
+  mostrar(voltar('#/remedios', '← Cancelar'), el('h1', { text: existente ? 'Editar' : 'Adicionar remédio ou suplemento' }), form);
+}
+
+// ---------------------------------------------------------------------
+// Importar dados (.json preparado pelo Claude no Projeto "Saúde em dia")
+// Formato: { app: 'saude-em-dia', tipo: 'importacao', versao_formato: 1,
+//            relatorio?: {...}, remedios?: [...], medidas?: [...] }
+// Os dados de saúde chegam por arquivo, nunca pelo código (o repositório
+// do GitHub é público).
+// ---------------------------------------------------------------------
+function dataIsoDeBr(texto) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(texto || '').trim());
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+}
+const CAMPOS_REMEDIO = ['nome', 'descricao', 'tipo', 'dose', 'horario', 'frequencia', 'desde', 'ate', 'origem', 'observacoes', 'em_uso', 'ordem'];
+
+async function importarDados(arquivo) {
+  if (!arquivo) return;
+  if (precisaInternet()) return;
+  let dados;
+  try {
+    if (arquivo.size > 2 * 1024 * 1024) throw new Error('grande');
+    dados = JSON.parse(await arquivo.text());
+  } catch { return alert('Arquivo inválido. Escolha o .json preparado para o app Saúde em dia.'); }
+  if (dados?.app !== 'saude-em-dia' || dados?.tipo !== 'importacao' || dados?.versao_formato !== 1) {
+    return alert('Este arquivo não é uma importação do app Saúde em dia (versão de formato 1).');
+  }
+  const relatorio = dados.relatorio && typeof dados.relatorio === 'object' ? dados.relatorio : null;
+  const remedios = Array.isArray(dados.remedios) ? dados.remedios : [];
+  const medidas = Array.isArray(dados.medidas) ? dados.medidas : [];
+  const atualRem = estado.dados.remedios.length;
+  const partes = [
+    relatorio ? `relatório de ${relatorio.atualizado_em || '?'}` : null,
+    remedios.length ? `${remedios.length} remédios/suplementos${atualRem ? ` (SUBSTITUI os ${atualRem} atuais)` : ''}` : null,
+    medidas.length ? `${medidas.length} medição(ões) de IMC (datas repetidas são ignoradas)` : null
+  ].filter(Boolean);
+  if (!partes.length) return alert('O arquivo não tem nada para importar.');
+  if (!confirm('Importar:\n- ' + partes.join('\n- ') + '\n\nContinuar?')) return;
+  const feitos = [];
+  try {
+    if (relatorio) {
+      const data = dataIsoDeBr(relatorio.atualizado_em);
+      if (!data || !relatorio.titulo || !relatorio.resumo || !relatorio.exames) throw new Error('relatório incompleto no arquivo');
+      const { error } = await sb.from('relatorios').insert({ atualizado_em: data, conteudo: relatorio });
+      if (error) throw error;
+      feitos.push('relatório');
+    }
+    if (remedios.length) {
+      const linhas = remedios.map((r, i) => {
+        const l = Object.fromEntries(CAMPOS_REMEDIO.filter(k => r[k] !== undefined).map(k => [k, r[k]]));
+        if (!l.nome) throw new Error('remédio sem nome no arquivo');
+        if (l.ordem === undefined) l.ordem = i;
+        return l;
+      });
+      if (atualRem) {
+        const { error } = await sb.from('remedios').delete().eq('dono_id', estado.usuario.id);
+        if (error) throw error;
+      }
+      const { error } = await sb.from('remedios').insert(linhas);
+      if (error) throw error;
+      feitos.push('remédios');
+    }
+    if (medidas.length) {
+      const existentes = new Set(estado.dados.medidas.map(m => m.data));
+      const novas = medidas.filter(m => m.data && !existentes.has(m.data)).map(m => ({
+        data: m.data, peso_kg: Number(m.peso_kg), altura_m: Number(m.altura_m),
+        cintura_cm: m.cintura_cm == null ? null : Number(m.cintura_cm), observacoes: m.observacoes || null
+      }));
+      if (novas.length) {
+        const { error } = await sb.from('medidas').insert(novas);
+        if (error) throw error;
+      }
+      feitos.push(`${novas.length} medição(ões)`);
+    }
+    await recarregar();
+    alert('Importado: ' + feitos.join(', ') + '.');
+    location.hash = relatorio ? '#/relatorio' : '#/';
+  } catch (e) {
+    alert((feitos.length ? `Parte importada (${feitos.join(', ')}). ` : '') + erroAmigavel(e));
+    recarregar().catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------
+// Relatório para o médico: as mesmas 7 seções do painel aprovado em
+// 14/11/2026. Seções 1, 2, 3, 5 e 6 vêm do relatório importado; 4 (IMC)
+// e 7 (remédios) vêm ao vivo das tabelas do app.
+// ---------------------------------------------------------------------
+
+/** Texto com trechos **em negrito** (marcação simples, sem HTML). */
+function textoRico(tag, texto, props = {}) {
+  const partes = String(texto || '').split(/\*\*(.+?)\*\*/g);
+  return el(tag, props, partes.map((p, i) => i % 2 ? el('strong', { text: p }) : p));
+}
+const selo = (tipo, texto) => el('span', { class: `pilula ${['alert', 'warn', 'ok', 'info'].includes(tipo) ? tipo : 'info'}`, text: texto });
+
+/** Gráfico de linha em SVG, montado elemento por elemento (sem HTML). */
+function grafico(g) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = (tag, attrs, texto) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    if (texto !== undefined) n.textContent = texto;
+    return n;
+  };
+  const W = 320, H = 150, L = 40, R = 14, T = 16, B = 26;
+  const pts = g.pontos || [];
+  const vals = pts.map(p => Number(p.valor));
+  const fmt = (v) => numeroBr(v, g.casas ?? 1);
+  let mn = Math.min(...vals, g.min > 0 ? g.min : Math.min(...vals));
+  const mx = Math.max(...vals, g.max);
+  const pad = (mx - mn) * 0.15 || 1;
+  let y0 = Math.max(0, mn - pad); const y1 = mx + pad;
+  if (g.min === 0) y0 = Math.max(0, Math.min(...vals) - (mx - Math.min(...vals)) * 0.6);
+  const X = (i) => L + (pts.length === 1 ? 0 : (W - L - R) * i / (pts.length - 1));
+  const Y = (v) => T + (H - T - B) * (1 - (v - y0) / (y1 - y0));
+  const fora = (v) => v > g.max || v < g.min;
+  const ultimo = vals[vals.length - 1];
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${g.titulo}: ` + pts.map(p => `${p.data} ${fmt(p.valor)}`).join(', ') });
+  const topo = Y(Math.min(g.max, y1)), base = Y(Math.max(g.min, y0));
+  s.append(svg('rect', { x: L, y: topo.toFixed(1), width: W - L - R, height: Math.max(0, base - topo).toFixed(1), class: 'g-faixa' }));
+  s.append(svg('line', { x1: L, x2: W - R, y1: Y(g.max).toFixed(1), y2: Y(g.max).toFixed(1), class: 'g-limite' }));
+  s.append(svg('text', { x: L - 6, y: (Y(g.max) + 4).toFixed(1), 'text-anchor': 'end', class: 'g-rotulo' }, String(g.max).replace('.', ',')));
+  s.append(svg('path', { d: pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(p.valor).toFixed(1)}`).join(' '), class: 'g-linha' }));
+  pts.forEach((p, i) => {
+    const ancora = i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle';
+    s.append(svg('circle', { cx: X(i).toFixed(1), cy: Y(p.valor).toFixed(1), r: i === pts.length - 1 ? 4.5 : 3.5, class: fora(p.valor) ? 'g-ponto fora' : 'g-ponto' }));
+    s.append(svg('text', { x: X(i).toFixed(1), y: (Y(p.valor) - 9).toFixed(1), 'text-anchor': ancora, class: 'g-valor' }, fmt(p.valor)));
+    s.append(svg('text', { x: X(i).toFixed(1), y: H - 8, 'text-anchor': ancora, class: 'g-rotulo' }, p.data));
+  });
+  return el('div', { class: 'grafico' },
+    el('div', { class: 'grafico-titulo' }, el('b', { text: g.titulo }), el('span', { text: g.unidade + (fora(ultimo) ? ' · fora da faixa' : '') })),
+    s, el('p', { text: g.nota || '' }));
+}
+
+function proximaMedicao(iso) {
+  const d = new Date(iso + 'T12:00:00');
+  d.setMonth(d.getMonth() + 3);
+  return d.toLocaleDateString('pt-BR');
+}
+
+/** Seção 4 (IMC), ao vivo. Mesmos textos e cálculos do painel. */
+function secaoImc(r) {
+  const lista = estado.dados.medidas; // mais recente primeiro
+  const u = lista[0], p = lista[1];
+  let ultima;
+  if (!u) {
+    ultima = el('p', { class: 'vazio', text: 'Nenhuma medição registrada ainda. Ao informar data, peso, altura e cintura, o primeiro cálculo aparece aqui e na tabela.' });
+  } else {
+    const imc = Number(u.imc);
+    let mudanca = '';
+    if (p) {
+      const dk = Number(u.peso_kg) - Number(p.peso_kg);
+      mudanca = ` Desde ${dataBr(p.data)}: IMC ${sinal(u.imc - p.imc)}, peso ${sinal(dk)} kg` +
+        (u.cintura_cm != null && p.cintura_cm != null ? `, cintura ${sinal(Number(u.cintura_cm) - Number(p.cintura_cm))} cm` : '') + '.';
+    }
+    const cat = imc < 18.5 ? 'abaixo de 18,5' : imc < 25 ? 'faixa de 18,5 a 24,9' : imc < 30 ? 'faixa de 25 a 29,9' : '30 ou mais';
+    ultima = el('div', {},
+      el('div', { class: 'imc-grande' }, el('strong', { text: numeroBr(imc, 1) }),
+        el('span', { text: `kg/m² em ${dataBr(u.data)} (${numeroBr(u.peso_kg, 1)} kg, ${numeroBr(u.altura_m, 2)} m)` })),
+      el('p', { class: 'suave' }, `Pela tabela da OMS para adultos, ${cat}. O número sozinho não descreve a saúde: compare com a cintura e com a evolução ao longo do tempo.${mudanca}`),
+      u.cintura_cm != null ? el('p', { class: 'suave' }, el('strong', { text: `Cintura ${numeroBr(u.cintura_cm, 1)} cm` }), ', relação cintura/altura ',
+        el('strong', { text: numeroBr(u.cintura_altura, 2) }), ` (${Number(u.cintura_altura) < 0.5 ? 'abaixo de 0,5, a referência do NICE' : 'igual ou acima de 0,5, a referência do NICE'}).`) : null,
+      u.observacoes ? el('p', { class: 'suave', text: 'Obs.: ' + u.observacoes }) : null,
+      el('p', { class: 'suave', text: `Próxima medição sugerida: a partir de ${proximaMedicao(u.data)}.` }));
+  }
+  const linhas = lista.map((m, i) => el('tr', {},
+    el('td', { text: dataBr(m.data) }), el('td', { class: 'num', text: numeroBr(m.peso_kg, 1) }), el('td', { class: 'num', text: numeroBr(m.altura_m, 2) }),
+    el('td', { class: 'num' }, el('strong', { text: numeroBr(m.imc, 1) })), el('td', { class: 'num', text: lista[i + 1] ? sinal(m.imc - lista[i + 1].imc) : 'primeira' }),
+    el('td', { class: 'num', text: m.cintura_cm != null ? numeroBr(m.cintura_cm, 1) : '' }), el('td', { class: 'num', text: m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : '' })));
+  return [
+    r?.imc?.intro ? el('p', { text: r.imc.intro }) : null,
+    el('div', { class: 'cartao' }, el('h3', { text: 'Medição mais recente' }), ultima,
+      el('a', { class: 'botao pequeno nao-imprimir', href: '#/medidas/nova' }, '⚖ Registrar medição')),
+    el('div', { class: 'cartao' }, el('h3', { text: 'Histórico' }),
+      el('div', { class: 'tabela-rolagem' }, el('table', {},
+        el('thead', {}, el('tr', {}, ['Data', 'Peso (kg)', 'Altura (m)', 'IMC', 'Variação IMC', 'Cintura (cm)', 'Cintura/altura'].map((t, i) => el('th', { class: i ? 'num' : null, text: t })))),
+        el('tbody', {}, linhas.length ? linhas : el('tr', {}, el('td', { colspan: 7, class: 'suave', text: 'Sem registros. A meta é uma medição a cada 3 meses.' }))))),
+      (r?.imc?.referencias || []).map(t => el('p', { class: 'suave', text: t })))
+  ];
+}
+
+/** Seção 7 (remédios e suplementos), ao vivo da lista oficial. */
+function secaoRemedios(r) {
+  const { remedios } = estado.dados;
+  const emUso = remedios.filter(x => x.em_uso), antes = remedios.filter(x => !x.em_uso);
+  const datas = remedios.map(x => String(x.atualizado_em || '').slice(0, 10)).filter(Boolean).sort();
+  const intro = String(r?.remedios?.intro || 'Tudo o que Rafael toma hoje, conforme informado por ele.').replace(/\s*Situação em [\d/]+\.?\s*$/, '');
+  const linha = (x) => el('div', { class: 'cartao remedio' },
+    el('h3', {}, x.nome), x.descricao ? el('p', { class: 'suave sem-margem', text: x.descricao }) : null,
+    el('dl', {}, [['Dose', x.dose], ['Horário', x.horario], ['Frequência', x.frequencia], ['Desde', x.desde], ['Origem', x.origem], ['Observações', x.observacoes]]
+      .filter(([, v]) => v).map(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])));
+  return [
+    el('p', {}, intro, datas.length ? ` Situação em ${dataBr(datas[datas.length - 1])}.` : ''),
+    emUso.length ? emUso.map(linha) : el('p', { class: 'vazio', text: 'Nenhum item em uso registrado.' }),
+    r?.remedios?.nota ? el('p', { class: 'suave', text: r.remedios.nota }) : null,
+    antes.length ? [el('h3', { text: 'Uso anterior' }),
+      el('div', { class: 'tabela-rolagem' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', { text: 'Período' }), el('th', { text: 'Item' }), el('th', { text: 'Detalhes' }))),
+        el('tbody', {}, antes.map(x => el('tr', {}, el('td', { text: [x.desde, x.ate].filter(Boolean).join(' a ') }), el('td', { class: 'quebra', text: x.nome }), el('td', { class: 'quebra', text: x.observacoes || '' }))))))] : null,
+    el('a', { class: 'botao pequeno nao-imprimir', href: '#/remedios' }, 'Editar lista')
+  ];
+}
+
+const SECOES = [['resumo', 'Resumo simples'], ['exames', 'Exames'], ['evolucao', 'Evolução'], ['imc', 'IMC'], ['medico', 'Conversar com o médico'], ['limites', 'Limitações'], ['uso', 'Remédios e suplementos']];
+
+function telaRelatorio(irPara) {
+  const rel = estado.dados.relatorio;
+  const r = rel?.conteudo;
+  if (!r) {
+    return mostrar(el('h1', { text: 'Relatório para o médico' }),
+      el('p', { class: 'aviso', text: 'Nenhum relatório importado ainda. Em Ajustes > Importar dados, escolha o arquivo .json preparado pelo Claude.' }),
+      el('a', { class: 'botao principal', href: '#/ajustes' }, 'Ir para Ajustes'));
+  }
+  const secao = (id, n, titulo, ...conteudo) => el('section', { id: 'sec-' + id, class: 'secao' },
+    el('div', { class: 'secao-titulo' }, el('span', { class: 'secao-num', text: String(n) }), el('h2', { text: titulo })), ...conteudo);
+
+  // 2. Exames, com filtros
+  const listaEx = el('div', { class: 'lista-exames' });
+  const SINAIS = { hi: ['acima', 'alert'], lo: ['abaixo', 'warn'], lim: ['atenção', 'warn'] };
+  const filtros = el('div', { class: 'filtros', role: 'group', 'aria-label': 'Filtrar exames' });
+  function desenharExames(f) {
+    for (const b of filtros.children) b.setAttribute('aria-pressed', String(b.dataset.f === f));
+    listaEx.replaceChildren(...(r.exames.itens || []).filter(x => f === 'todos' ? true : f === 'atencao' ? !!x.sinal : x.grupo === f).map(x =>
+      el('div', { class: 'exame-linha' },
+        el('div', { class: 'exame-cab' }, el('strong', { text: x.nome }), el('span', { class: 'suave', text: x.data })),
+        el('div', { class: 'exame-res' }, x.resultado, x.sinal && SINAIS[x.sinal] ? [' ', selo(SINAIS[x.sinal][1], SINAIS[x.sinal][0])] : null),
+        x.referencia ? el('div', { class: 'suave', text: 'ref. ' + x.referencia }) : null,
+        el('p', { class: 'sem-margem', text: x.explicacao }))));
+  }
+  for (const f of r.exames.filtros || []) {
+    const b = el('button', { type: 'button', class: 'filtro', 'aria-pressed': 'false' }, f.nome);
+    b.dataset.f = f.id;
+    b.addEventListener('click', () => desenharExames(f.id));
+    filtros.append(b);
+  }
+  desenharExames('todos');
+
+  const sumario = el('nav', { class: 'sumario nao-imprimir', 'aria-label': 'Seções do relatório' },
+    SECOES.map(([id, nome], i) => el('button', { type: 'button', class: 'filtro', onclick: () => document.getElementById('sec-' + id)?.scrollIntoView({ behavior: 'smooth' }) }, `${i + 1}. ${nome}`)));
+
+  mostrar(
+    el('header', { class: 'relatorio-topo' },
+      el('div', { class: 'sobretitulo', text: r.subtitulo || '' }),
+      el('h1', { text: r.titulo }),
+      el('div', { class: 'meta' }, (r.meta || []).map(m => el('span', { text: m }))),
+      el('p', { class: 'nota', text: r.aviso || '' }),
+      el('div', { class: 'acoes topo-0 nao-imprimir' },
+        el('button', { class: 'botao pequeno', type: 'button', onclick: () => window.print() }, '🖨 Imprimir ou salvar PDF'))),
+    sumario,
+    secao('resumo', 1, 'Resumo simples',
+      textoRico('p', r.resumo.texto, { class: 'destaque-texto' }),
+      (r.resumo.cartoes || []).map(c => el('div', { class: 'ponto' }, selo(c.tipo, c.selo), el('div', {}, el('h3', { text: c.titulo }), textoRico('p', c.texto, { class: 'sem-margem' })))),
+      el('div', { class: 'contexto' }, (r.resumo.contexto || []).map(c => el('div', { class: 'ctx' }, el('span', { text: c.rotulo }), c.texto)))),
+    secao('exames', 2, 'Exames', el('p', { text: r.exames.intro || '' }), filtros, listaEx,
+      el('p', { class: 'suave' }, 'Laudos completos em ', el('a', { href: '#/exames' }, 'Exames'), '.')),
+    secao('evolucao', 3, 'Evolução', el('p', { text: r.evolucao?.intro || '' }),
+      el('div', { class: 'graficos' }, (r.evolucao?.graficos || []).map(grafico)),
+      el('div', { class: 'tendencias' }, (r.evolucao?.tendencias || []).map(t => el('div', { class: 'tendencia' }, selo(t.tipo, t.selo), textoRico('p', t.texto, { class: 'sem-margem' }))))),
+    secao('imc', 4, 'IMC', secaoImc(r)),
+    secao('medico', 5, 'O que conversar com o médico', el('ol', { class: 'perguntas' }, (r.medico || []).map(q => textoRico('li', q)))),
+    secao('limites', 6, 'Limitações',
+      el('ul', { class: 'limites' }, (r.limitacoes || []).map(t => textoRico('li', t))),
+      (r.fontes || []).length ? el('div', { class: 'fontes' }, el('strong', { text: 'Fontes de informação geral' }),
+        r.fontes.map(f => el('a', { href: f.url, target: '_blank', rel: 'noopener noreferrer' }, f.titulo))) : null),
+    secao('uso', 7, 'Remédios e suplementos em uso', secaoRemedios(r)),
+    el('footer', { class: 'relatorio-rodape' }, (r.rodape || []).map(t => el('span', { text: t })),
+      el('span', { text: `Relatório de ${dataBr(rel.atualizado_em)}; IMC e remédios atualizados em tempo real pelo app.` }))
+  );
+  if (irPara) document.getElementById('sec-' + irPara)?.scrollIntoView();
+}
+
+// ---------------------------------------------------------------------
+// Compartilhar no WhatsApp (texto). O laudo em si é enviado pela tela
+// de cada exame ("Preparar para enviar").
+// ---------------------------------------------------------------------
+function textoParaCompartilhar(partes) {
+  const { exames, medidas, remedios } = estado.dados;
+  const nome = estado.usuario?.user_metadata?.full_name || '';
+  const l = [`*Saúde em dia${nome ? ', ' + nome : ''}* (${dataBr(hojeIso())})`];
+  if (partes.medidas) {
+    l.push('', '*Medidas (IMC)*');
+    if (!medidas.length) l.push('Sem registros.');
+    for (const m of medidas.slice(0, 8)) {
+      l.push(`- ${dataBr(m.data)}: peso ${numeroBr(m.peso_kg, 1)} kg, altura ${numeroBr(m.altura_m, 2)} m, IMC ${numeroBr(m.imc, 1)}` +
+        (m.cintura_cm != null ? `, cintura ${numeroBr(m.cintura_cm, 1)} cm (cintura/altura ${numeroBr(m.cintura_altura, 2)})` : ''));
+    }
+  }
+  if (partes.remedios) {
+    l.push('', '*Remédios e suplementos em uso*');
+    const emUso = remedios.filter(r => r.em_uso);
+    if (!emUso.length) l.push('Nenhum registrado.');
+    for (const r of emUso) l.push(`- ${r.nome}: ${[r.dose, r.horario, r.frequencia, r.desde ? 'desde ' + r.desde : ''].filter(Boolean).join(', ')}`);
+  }
+  if (partes.exames) {
+    l.push('', '*Exames registrados*');
+    if (!exames.length) l.push('Nenhum.');
+    for (const x of exames) l.push(`- ${dataBr(x.data)}: ${x.descricao}${x.laboratorio ? ' (' + x.laboratorio + ')' : ''}`);
+  }
+  return l.join('\n');
+}
+
+function telaCompartilhar() {
+  const marcar = (chave, rotulo) => el('label', { class: 'campo marcar' },
+    el('input', { type: 'checkbox', checked: true, 'data-parte': chave }), rotulo);
+  const opcoes = el('div', {}, marcar('medidas', 'Medidas e IMC (últimas 8)'), marcar('remedios', 'Remédios e suplementos em uso'), marcar('exames', 'Lista de exames (datas e descrições)'));
+  const previa = el('pre', { class: 'cartao previa' });
+  const partes = () => Object.fromEntries([...opcoes.querySelectorAll('input')].map(c => [c.dataset.parte, c.checked]));
+  const atualizar = () => { previa.textContent = textoParaCompartilhar(partes()); };
+  opcoes.addEventListener('change', atualizar);
+  atualizar();
+
+  async function enviar() {
+    const texto = textoParaCompartilhar(partes());
+    // 1º: menu Compartilhar do aparelho (WhatsApp aparece nele).
+    if (navigator.share) {
+      try { await navigator.share({ text: texto }); return; }
+      catch (e) { if (e?.name === 'AbortError') return; }
+    }
+    // Sem menu Compartilhar (ex.: alguns navegadores do Windows): link do WhatsApp.
+    window.open('https://wa.me/?text=' + encodeURIComponent(texto), '_blank', 'noopener');
+  }
+  async function copiar(ev) {
+    try { await navigator.clipboard.writeText(textoParaCompartilhar(partes())); ev.target.textContent = 'Copiado ✓'; }
+    catch { alert('Não foi possível copiar. Selecione o texto da prévia e copie.'); }
+  }
+
+  mostrar(
+    el('h1', { text: 'Enviar no WhatsApp' }),
+    el('p', { class: 'suave', text: 'Escolha o que vai no texto. Para mandar um laudo, abra o exame e use "Preparar para enviar".' }),
+    opcoes,
+    el('div', { class: 'acoes' },
+      el('button', { class: 'botao principal', type: 'button', onclick: enviar }, '💬 Enviar'),
+      el('button', { class: 'botao', type: 'button', onclick: copiar }, 'Copiar texto')),
+    el('h2', { text: 'Prévia' }), previa);
+}
+
+// ---------------------------------------------------------------------
+// Ajustes: conta, cópia de segurança e sair
+// ---------------------------------------------------------------------
+function telaAjustes() {
+  async function exportar(ev) {
+    // Backup só dos DADOS (sem os laudos, que ficam na pasta laudos).
+    const d = estado.dados;
+    const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, gerado_em: new Date().toISOString(),
+      exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios, relatorio: d.relatorio }, null, 2);
+    await entregarArquivo(new Blob([conteudo], { type: 'application/json' }), `backup-saude-em-dia-${hojeIso()}.json`);
+    ev.target.textContent = 'Backup gerado ✓';
+  }
+  async function sair() {
+    if (!confirm('Sair da conta? A cópia guardada neste aparelho será apagada.')) return;
+    await limparLocal();
+    await sb.auth.signOut().catch(() => {});
+    estado.usuario = null; estado.dados = null;
+    telaLogin();
+  }
+  mostrar(
+    el('h1', { text: 'Ajustes' }),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'Conta' }),
+      el('p', { text: estado.usuario?.email || '' }),
+      estado.dados?.salva_em ? el('p', { class: 'suave', text: `Dados atualizados em ${new Date(estado.dados.salva_em).toLocaleString('pt-BR')}.` }) : null),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'Importar dados' }),
+      el('p', { class: 'suave', text: 'Arquivo .json preparado pelo Claude no Projeto "Saúde em dia" (relatório atualizado, remédios ou medidas). Os dados de saúde nunca ficam no código do app.' }),
+      el('label', { class: 'botao', for: 'imp-arquivo' }, '📥 Escolher arquivo .json'),
+      el('input', { id: 'imp-arquivo', type: 'file', accept: 'application/json,.json', class: 'arquivo-oculto', onchange: (ev) => { importarDados(ev.target.files[0]); ev.target.value = ''; } })),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'Cópia de segurança' }),
+      el('p', { class: 'suave', text: 'Gera um arquivo JSON com exames, medidas e remédios (os laudos não entram; eles ficam na pasta segura do app). O backup automático no Google Drive, com os laudos, entra na Entrega 2.' }),
+      el('button', { class: 'botao', type: 'button', onclick: exportar }, 'Gerar backup agora')),
+    el('section', { class: 'cartao' },
+      el('h2', { text: 'Sobre' }),
+      el('p', { class: 'suave', text: `Saúde em dia, versão ${VERSAO}. Organiza informações; não substitui avaliação médica.` })),
+    el('button', { class: 'botao perigo', type: 'button', onclick: sair }, 'Sair da conta'));
+}
+
+// ---------------------------------------------------------------------
+// Rotas (endereços depois do #)
+// ---------------------------------------------------------------------
+function marcarRodape(rota) {
+  for (const a of rodape.querySelectorAll('a')) a.classList.toggle('ativa', a.dataset.rota === rota);
+}
+
+async function rotear() {
+  if (!estado.usuario) return telaLogin();
+  if (!estado.dados) return mensagem('Carregando…');
+  topo.hidden = false; rodape.hidden = false;
+  const partes = (location.hash.replace(/^#/, '') || '/').split('/').filter(Boolean);
+  const [a, b, c] = partes;
+  // Sair de um exame em montagem descarta as páginas escaneadas.
+  if (a !== 'exame-novo' && a !== 'exame-editar' && estado.rascunho?.paginas.length) {
+    if (!confirm('Sair sem salvar? As páginas escaneadas serão descartadas.')) { history.back(); return; }
+  }
+  if (a !== 'exame-novo' && a !== 'exame-editar') limparRascunho();
+  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'medidas', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
+  try {
+    if (a === 'exames') return telaExames();
+    if (a === 'exame' && b) return await telaExame(b);
+    if (a === 'exame-novo') return await telaFormularioExame(b);
+    if (a === 'exame-editar' && b) return await telaFormularioExame('arquivo', b);
+    if (a === 'medidas' && b === 'nova') return telaFormularioMedidas();
+    if (a === 'medidas' && b === 'editar' && c) return telaFormularioMedidas(c);
+    if (a === 'medidas') return telaMedidas();
+    if (a === 'remedios') return telaRemedios();
+    if (a === 'relatorio') return telaRelatorio(b);
+    if (a === 'remedio' && b) return telaFormularioRemedio(b);
+    if (a === 'compartilhar') return telaCompartilhar();
+    if (a === 'ajustes') return telaAjustes();
+    return telaInicio();
+  } catch (e) {
+    mensagem(erroAmigavel(e), 'erro');
+  }
+}
+
+// ---------------------------------------------------------------------
+// Sem internet e inicialização
+// ---------------------------------------------------------------------
+async function registrarServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    await navigator.serviceWorker.register('service-worker.js');
+    navigator.storage?.persist?.().catch(() => {});
+  } catch { /* o app funciona só com internet */ }
+}
+
+function mostrarFaixa() {
+  let faixa = document.getElementById('faixa-offline');
+  if (!estado.semConexao || !estado.dados) { faixa?.remove(); return; }
+  if (!faixa) { faixa = el('div', { id: 'faixa-offline', class: 'faixa-offline', role: 'status' }); topo.after(faixa); }
+  faixa.replaceChildren(
+    estado.semSessao ? 'Sessão vencida: mostrando a cópia deste aparelho. ' : `Sem internet: mostrando a cópia de ${new Date(estado.dados.salva_em).toLocaleString('pt-BR')}. `,
+    estado.semSessao ? el('button', { class: 'botao pequeno', type: 'button', onclick: () => { estado.semConexao = false; estado.semSessao = false; estado.usuario = null; mostrarFaixa(); telaLogin(); } }, 'Entrar') : '');
+}
+
+async function tentarReconectar() {
+  if (!estado.semConexao || estado.semSessao || !estado.usuario) return;
+  try { await comLimite(atualizarDados(), 15000); rotear(); } catch { /* continua com a cópia */ }
+}
+
+async function iniciar() {
+  if (!configurado) {
+    return mensagem('Falta configurar o endereço e a chave pública do Supabase no app.js (passo 3 do roteiro).', 'erro');
+  }
+  registrarServiceWorker();
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const erroLogin = params.get('error_description') || new URLSearchParams(location.search).get('error_description');
+  const voltouComCodigo = new URLSearchParams(location.search).has('code');
+  const local = await lerLocal('colecao');
+  let sessao = null;
+  try { sessao = (await sb.auth.getSession()).data.session; } catch { /* sem internet para renovar */ }
+  if (location.hash.includes('access_token') || erroLogin) history.replaceState(null, '', location.pathname + '#/');
+  if (location.search) history.replaceState(null, '', location.pathname + location.hash);
+
+  window.addEventListener('hashchange', rotear);
+  window.addEventListener('online', tentarReconectar);
+  window.addEventListener('offline', () => { if (estado.dados) { estado.semConexao = true; mostrarFaixa(); } });
+
+  if (!sessao && voltouComCodigo && !erroLogin) {
+    return telaLogin('O login não terminou neste aparelho. Toque em "Entrar com Google" de novo.');
+  }
+  if (!sessao) {
+    if (local && !erroLogin) {
+      estado.usuario = { id: local.usuario_id, email: local.email };
+      estado.dados = local;
+      estado.semConexao = true; estado.semSessao = true;
+      mostrarFaixa();
+      return rotear();
+    }
+    return telaLogin(erroLogin ? 'Não foi possível entrar com essa conta.' : null);
+  }
+  estado.usuario = sessao.user;
+  if (local && local.usuario_id === sessao.user.id) {
+    // Abre na hora com a cópia e atualiza por trás.
+    estado.dados = local;
+    if (!navigator.onLine) estado.semConexao = true;
+    mostrarFaixa();
+    await rotear();
+    try { await comLimite(atualizarDados(), 15000); if (!estado.rascunho && !document.querySelector('form')) rotear(); }
+    catch { estado.semConexao = true; mostrarFaixa(); }
+    return;
+  }
+  if (local) await limparLocal(); // cópia de outra conta: apaga
+  try {
+    mensagem('Carregando…');
+    await comLimite(atualizarDados(), 30000);
+  } catch (e) {
+    return mensagem(erroAmigavel(e), 'erro');
+  }
+  rotear();
+}
+
+if (sb) {
+  sb.auth.onAuthStateChange((evento, sessao) => {
+    if (evento === 'SIGNED_OUT') {
+      if (estado.semSessao) return;
+      estado.usuario = null;
+      telaLogin();
+    } else if (sessao) {
+      estado.usuario = sessao.user;
+    }
+  });
+}
+
+iniciar();

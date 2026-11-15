@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!--
+    CSP (Content Security Policy): lista do que a página aceita.
+    Só scripts e estilos do próprio site; imagens do próprio site e de
+    "blob:" (prévia das páginas escaneadas); quadros (iframe) e objetos
+    só de "blob:" (para abrir o laudo dentro do app); conexões só com o
+    Supabase. Isso bloqueia código injetado (XSS) mesmo se algo escapar.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; frame-src blob:; connect-src https://esgkrfkbfxpmegoclwvp.supabase.co wss://esgkrfkbfxpmegoclwvp.supabase.co; base-uri 'none'; form-action 'none'; object-src 'none'; manifest-src 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>Saúde em dia</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icones/icone-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icones/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Saúde em dia">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#1f7a6d">
+  <link rel="stylesheet" href="styles.css">
+  <script src="lib/supabase.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topo" id="topo" hidden>
+    <a class="marca" href="#/">Saúde em dia</a>
+    <a class="botao-icone" href="#/ajustes" aria-label="Ajustes" title="Ajustes">⚙</a>
+  </header>
+  <main id="app" class="conteudo">
+    <p class="aviso">Carregando…</p>
+  </main>
+  <nav class="abas-rodape" id="rodape" hidden aria-label="Telas">
+    <a href="#/" data-rota="inicio"><span aria-hidden="true">⌂</span>Início</a>
+    <a href="#/relatorio" data-rota="relatorio"><span aria-hidden="true">☰</span>Relatório</a>
+    <a href="#/exames" data-rota="exames"><span aria-hidden="true">▤</span>Exames</a>
+    <a href="#/medidas" data-rota="medidas"><span aria-hidden="true">⚖</span>IMC</a>
+    <a href="#/remedios" data-rota="remedios"><span aria-hidden="true">✚</span>Remédios</a>
+  </nav>
+  <noscript>Este app precisa de JavaScript.</noscript>
+</body>
+</html>

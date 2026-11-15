@@ -1,1 +1,34 @@
-# saude-em-dia
+# Saúde em dia
+
+App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela câmera ou enviados como arquivo), ver o relatório para o médico (resumo, exames, evolução, perguntas, limitações), acompanhar IMC e cintura e manter a lista oficial de remédios e suplementos. Organiza informações; não substitui avaliação médica.
+
+## Como roda (versão 1, Entrega 1, 14/11/2026)
+
+- HTML, CSS e JavaScript sem framework (`index.html`, `app.js`, `styles.css`), publicado no GitHub Pages.
+- Banco, login e arquivos no [Supabase](https://supabase.com/docs) (plano Free, região São Paulo), com a biblioteca oficial `@supabase/supabase-js` 2.119.0 servida pelo próprio site, em `lib/`.
+- Login só com Google (PKCE), cadastro de novas contas desligado depois do primeiro login. Sem autenticador próprio (decisão de 14/11/2026).
+- Laudos na pasta privada `laudos` do Storage (PDF, JPG, PNG ou WEBP, até 20 MB). As fotos do scanner são reduzidas e juntadas num único PDF no próprio aparelho, antes do envio.
+- Cada tabela tem Row Level Security (RLS) forçada: cada pessoa logada só lê e grava as próprias linhas; sem login não há acesso.
+- `service-worker.js` e uma cópia dos dados no aparelho (IndexedDB) permitem ver tudo sem internet; gravar e abrir laudos pedem conexão.
+- Sem IA nesta versão. Os valores dos exames são analisados fora do app, no Projeto "Saúde em dia" do Claude, que entrega um arquivo .json; o app importa esse arquivo (Ajustes > Importar dados) e mostra o relatório. IMC e remédios do relatório vêm ao vivo das tabelas.
+
+## O que NÃO está neste repositório
+
+- Nenhum dado de saúde: relatório, exames, medidas, remédios e laudos ficam no Supabase, protegidos por login e RLS. Os arquivos de importação ficam só no computador do Rafael, fora deste repositório.
+- Nenhuma senha, token ou chave secreta (só a chave publishable, que é pública por definição).
+
+## Segurança
+
+| Item | O que o app faz |
+| --- | --- |
+| Controle de acesso | RLS forçada nas 5 tabelas e na pasta `laudos` (cada usuário só na própria subpasta); anon sem acesso |
+| Injeção (XSS) | Todo texto vai para a tela como texto (`textContent`), nunca como HTML; CSP só aceita scripts e estilos do próprio site |
+| Componentes | Biblioteca copiada do pacote oficial para `lib/`, sem CDN |
+| Configuração | Bloqueio do app dentro de iframe; `referrer` desligado; links só `#/`, `http(s)` ou `blob:` do próprio app |
+| Dados no banco | Limites de tamanho, tipos de arquivo e faixas de peso, altura e cintura conferidos pelo próprio banco |
+
+## Scripts do banco (`supabase/`, rodar em ordem no SQL Editor)
+
+1. `01-tabelas-e-seguranca.sql`: tabelas `exames`, `exame_arquivos`, `medidas` (IMC e cintura/altura calculados pelo banco), `remedios` e `relatorios`; RLS; pasta `laudos`.
+2. `02-fechar-rls-auto-enable.sql`: fecha a função `rls_auto_enable` (mesma correção do Receitas na mão e do Controle Financeiro).
+3. `03-remedios-md.sql`: monta o texto de "Remédios e suplementos.md" no banco (botão "Baixar .md" do app e atualização automática do arquivo no notebook, por chave cujo hash fica no esquema `privado`).
