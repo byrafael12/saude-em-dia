@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## Revisão do backup (19/11/2026)
+
+- `backup-drive/Codigo.gs`: se o Supabase falhar por um problema passageiro (ex.: erro 522 em 19/11/2026), o backup tenta de novo 1 hora depois, até 2 vezes. O e-mail de FALHOU só sai depois da 3ª tentativa; erros que não passam sozinhos (chave errada, propriedade faltando) avisam na hora.
+
 ## Versão 3 (15/11/2026) · Restaurar backup
 
 - Ajustes > "Restaurar backup": lê o `backup-saude-em-dia-AAAA-MM-DD.json` do Drive e os laudos da subpasta `laudos` (casados por nome e tamanho, aceita cópias "(1)").

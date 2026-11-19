@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · Backup automático no Google Drive (Apps Script, Entrega 2)
+   Saúde em dia · Backup automático no Google Drive (Apps Script, Entrega 2, revisão 19/11/2026)
 
    O que faz, toda segunda e quinta entre 8h e 9h:
      1. Chama a função backup_saude do Supabase (só leitura). Isso
@@ -14,6 +14,8 @@
         copiados nunca são apagados daqui, mesmo se saírem do app.
      5. E-mail de OK só no primeiro backup de cada mês; falha sempre avisa
         (inclusive se o JSON foi salvo mas os laudos falharam).
+     6. Se o Supabase falhar por um problema passageiro (ex.: erro 522),
+        tenta de novo 1 hora depois, até 2 vezes, antes de avisar.
 
    Propriedades do script (Configurações do projeto > Propriedades do script):
      SUPABASE_URL      https://esgkrfkbfxpmegoclwvp.supabase.co
@@ -239,9 +241,38 @@ function primeiroDoMes_(pasta, nomeAtual) {
 }
 
 /** Chamada pelos acionadores de segunda e quinta. */
-function backupAgendado() {
+// Se o Supabase falhar (fora do ar, erro 5xx como o 522, rede, tempo esgotado),
+// o backup tenta de novo sozinho 1 hora depois, até 2 vezes. O e-mail de FALHOU
+// só sai se as 3 tentativas falharem, ou na hora se o erro não for passageiro
+// (chave errada, propriedade faltando, resposta em formato estranho).
+const NOVAS_TENTATIVAS = 2;
+const INTERVALO_TENTATIVA_MIN = 60;
+
+function falhaPassageira_(e) {
+  const m = String((e && e.message) || e);
+  return !/Propriedade do script faltando|formato inesperado|respondeu 4\d\d|Tamanho do arquivo/.test(m);
+}
+
+/** Acionador de segunda e quinta. */
+function backupAgendado() { rodarAgendado_(false); }
+
+/** Acionador de uma vez só, criado quando uma tentativa falha. Não rode à mão. */
+function backupNovaTentativa() {
+  for (const t of ScriptApp.getProjectTriggers()) {
+    if (t.getHandlerFunction() === 'backupNovaTentativa') ScriptApp.deleteTrigger(t);
+  }
+  rodarAgendado_(true);
+}
+
+function rodarAgendado_(eNovaTentativa) {
+  const p = PropertiesService.getScriptProperties();
+  const hoje = dataHoje_();
+  const reg = JSON.parse(p.getProperty('TENTATIVAS') || '{}');
+  const feitas = eNovaTentativa && reg.data === hoje ? reg.n : 0;
   try {
     const r = executarBackup_();
+    p.deleteProperty('TENTATIVAS');
+    if (feitas) Logger.log('Deu certo na tentativa ' + (feitas + 1) + '.');
     if (r.erroLaudos) {
       MailApp.sendEmail(Session.getEffectiveUser().getEmail(),
         NOME_APP + ': backup salvo, LAUDOS com problema', r.resumo +
@@ -250,8 +281,17 @@ function backupAgendado() {
       MailApp.sendEmail(Session.getEffectiveUser().getEmail(), NOME_APP + ': backup do mês OK', r.resumo);
     }
   } catch (e) {
+    if (falhaPassageira_(e) && feitas < NOVAS_TENTATIVAS) {
+      p.setProperty('TENTATIVAS', JSON.stringify({ data: hoje, n: feitas + 1 }));
+      ScriptApp.newTrigger('backupNovaTentativa').timeBased().after(INTERVALO_TENTATIVA_MIN * 60 * 1000).create();
+      Logger.log('Tentativa ' + (feitas + 1) + ' falhou (' + e.message + '). Nova tentativa em ' + INTERVALO_TENTATIVA_MIN + ' min.');
+      return;
+    }
+    p.deleteProperty('TENTATIVAS');
     MailApp.sendEmail(Session.getEffectiveUser().getEmail(),
-      NOME_APP + ': backup FALHOU', 'Erro: ' + e.message + '\n\nAbra o Apps Script "Backup Saúde em dia" e rode testarAgora.');
+      NOME_APP + ': backup FALHOU', 'Erro: ' + e.message + '\n\n' +
+      (falhaPassageira_(e) ? 'O backup tentou ' + (feitas + 1) + ' vezes, com 1 hora de intervalo, e não conseguiu.\n' : '') +
+      'Abra o Apps Script "Backup Saúde em dia" e rode testarAgora.');
     throw e;
   }
 }
