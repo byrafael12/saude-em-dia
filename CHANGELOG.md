@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## Revisão do backup (02/12/2026) · manter o Supabase ativo
+
+- `backup-drive/Codigo.gs`: nova função `manterAtivo`, que a cada 6 horas faz uma consulta pequena e só de leitura (`backup_laudos`, protegida pela chave de backup, sem dados de saúde). O plano Free do Supabase pausa projetos com pouca atividade na semana, e o backup de segunda e quinta não basta. Mesma solução do Receitas na mão.
+- `instalarAgendamento` passa a criar 3 acionadores (segunda, quinta e `manterAtivo` a cada 6 h). Pode rodar de novo sem duplicar; não mexe na chave de backup nem em nova tentativa pendente.
+- Nada muda no app, no banco nem na Edge Function.
+
 ## Revisão do backup (19/11/2026)
 
 - `backup-drive/Codigo.gs`: se o Supabase falhar por um problema passageiro (ex.: erro 522 em 19/11/2026), o backup tenta de novo 1 hora depois, até 2 vezes. O e-mail de FALHOU só sai depois da 3ª tentativa; erros que não passam sozinhos (chave errada, propriedade faltando) avisam na hora.
