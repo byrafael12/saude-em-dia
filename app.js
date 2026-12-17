@@ -1,8 +1,9 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 3: restaurar backup)
+   Saúde em dia · app.js (versão 4: aba Academia)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
-   altura e cintura); remédios e suplementos; compartilhar no WhatsApp;
+   altura e cintura); avaliações do personal (circunferências, dobras e
+   % de gordura); remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -26,7 +27,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '3';  // Restaurar backup (15/11/2026)
+const VERSAO = '4';  // Aba Academia (17/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -49,7 +50,7 @@ const sb = configurado ? window.supabase.createClient(SUPABASE_URL, SUPABASE_CHA
 
 const estado = {
   usuario: null,
-  dados: null,          // { exames, arquivos, medidas, remedios, salva_em }
+  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, relatorio, salva_em }
   semConexao: false,    // true = mostrando a cópia do aparelho
   semSessao: false,     // true = sessão vencida; mostra a cópia e pede login
   rascunho: null        // exame em montagem { paginas: [{ blob, url, w, h }], arquivos: [File] }
@@ -178,6 +179,15 @@ async function lerTabela(tabela, ordem, asc = false) {
   return data;
 }
 
+/** Tabela criada depois (ex.: avaliacoes, script 05): se ainda não existir no banco, devolve lista vazia. */
+async function lerTabelaOpcional(tabela, ordem, asc = false) {
+  try { return await lerTabela(tabela, ordem, asc); }
+  catch (e) {
+    if (/PGRST205|42P01|does not exist|Could not find the table/i.test(String(e?.code || '') + ' ' + String(e?.message || ''))) return [];
+    throw e;
+  }
+}
+
 /** Só o relatório mais recente (as versões antigas ficam guardadas no banco). */
 async function lerUltimoRelatorio() {
   const { data, error } = await sb.from('relatorios').select('*')
@@ -187,14 +197,17 @@ async function lerUltimoRelatorio() {
 }
 
 async function atualizarDados() {
-  const [exames, arquivos, medidas, remedios, relatorios] = await Promise.all([
+  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes] = await Promise.all([
     lerTabela('exames', 'data'),
     lerTabela('exame_arquivos', 'ordem', true),
     lerTabela('medidas', 'data'),
     lerTabela('remedios', 'ordem', true),
-    lerUltimoRelatorio()
+    lerUltimoRelatorio(),
+    lerTabelaOpcional('avaliacoes', 'data')
   ]);
-  estado.dados = { exames, arquivos, medidas, remedios, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
+  // Mesmo dia: a gravada por último vem primeiro (o banco não garante a ordem dos empates).
+  avaliacoes.sort((x, y) => String(y.data).localeCompare(String(x.data)) || String(y.criado_em || '').localeCompare(String(x.criado_em || '')));
+  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
   estado.semConexao = false;
   await gravarLocal('colecao', { ...estado.dados, usuario_id: estado.usuario.id, email: estado.usuario.email });
   mostrarFaixa();
@@ -262,6 +275,8 @@ function telaInicio() {
   const anterior = medidas[1];
   const emUso = remedios.filter(r => r.em_uso);
   const lembrete = !ultima || diasDesde(ultima.data) >= DIAS_LEMBRETE_MEDIDAS;
+  const avaliacao = avaliacoesDe()[0];
+  const gorduraAtual = avaliacao ? composicao(avaliacao).gordura : null;
 
   mostrar(
     el('h1', { text: 'Olá' + (nomeCurto() ? ', ' + nomeCurto() : '') }),
@@ -269,6 +284,9 @@ function telaInicio() {
       ultima ? `Última medição em ${dataBr(ultima.data)} (há ${diasDesde(ultima.data)} dias). Hora de registrar peso, altura e cintura. `
              : 'Nenhuma medição ainda. Registre peso, altura e cintura (na linha do umbigo). ',
       el('a', { href: '#/medidas/nova' }, 'Registrar agora')) : null,
+    avaliacao && diasDesde(avaliacao.data) >= DIAS_LEMBRETE_AVALIACAO ? el('div', { class: 'faixa', role: 'status' },
+      `Última avaliação do personal em ${dataBr(avaliacao.data)} (há ${diasDesde(avaliacao.data)} dias). Hora de uma nova. `,
+      el('a', { href: '#/academia/nova' }, 'Registrar avaliação')) : null,
     el('div', { class: 'acoes-grandes' },
       el('a', { class: 'botao principal', href: '#/exame-novo/escanear' }, el('span', { 'aria-hidden': 'true', text: '📷' }), 'Escanear laudo'),
       el('a', { class: 'botao', href: '#/exame-novo/arquivo' }, el('span', { 'aria-hidden': 'true', text: '📄' }), 'Enviar arquivo'),
@@ -285,7 +303,9 @@ function telaInicio() {
         el('p', { class: 'suave' }, `Medição de ${dataBr(ultima.data)}. IMC na ${faixaImc(Number(ultima.imc))}.`,
           anterior ? ` Variação desde ${dataBr(anterior.data)}: ${sinal(ultima.imc - anterior.imc)} no IMC.` : '')
       ] : el('p', { class: 'suave', text: 'Sem medições registradas.' }),
-      el('a', { href: '#/medidas' }, 'Ver histórico')
+      avaliacao ? el('p', { class: 'suave' }, `Avaliação do personal de ${dataBr(avaliacao.data)}` +
+        (gorduraAtual != null ? `: ${numeroCurto(gorduraAtual)}% de gordura.` : '.')) : null,
+      el('a', { href: '#/medidas' }, 'Ver histórico'), ' · ', el('a', { href: '#/academia' }, 'Academia')
     ),
     el('a', { class: 'cartao destaque', href: '#/relatorio' },
       el('h2', { text: 'Relatório para o médico' }),
@@ -770,6 +790,7 @@ function telaMedidas() {
       el('td', { class: 'num', text: m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : '' }));
   });
   mostrar(
+    voltar('#/academia', '← Academia'),
     el('h1', { text: 'IMC e cintura' }),
     el('a', { class: 'botao principal largo', href: '#/medidas/nova' }, '⚖ Registrar medidas'),
     medidas.length ? el('div', { class: 'cartao tabela-rolagem mt' },
@@ -846,6 +867,263 @@ function telaFormularioMedidas(idEditar = null) {
   });
 
   mostrar(voltar('#/medidas', '← Cancelar'), el('h1', { text: existente ? 'Corrigir medição' : 'Registrar medidas' }), form);
+}
+
+// ---------------------------------------------------------------------
+// Academia: avaliações do personal (versão 4, 17/12/2026)
+// Protocolo de 7 dobras de Jackson e Pollock (1978), densidade corporal
+// convertida em % de gordura pela fórmula de Siri. Onde houver mais de
+// uma leitura no mesmo ponto, vale a média (decisão de 16/12/2026).
+// O banco guarda só as leituras; os resultados são calculados na hora,
+// então corrigir uma leitura atualiza tudo.
+// ---------------------------------------------------------------------
+const DIAS_LEMBRETE_AVALIACAO = 90;          // avaliação a cada 3 meses
+const DOBRAS = [['peitoral', 'Peitoral'], ['axilar_media', 'Axilar média'], ['suprailiaca', 'Suprailíaca'], ['abdominal', 'Abdominal'],
+  ['triceps', 'Tríceps'], ['subescapular', 'Subescapular'], ['coxa', 'Coxa']];
+const CIRCUNFERENCIAS = [['torax', 'Tórax'], ['cintura', 'Cintura'], ['abdomen', 'Abdômen'], ['quadril', 'Quadril'],
+  ['braco_d', 'Braço direito'], ['braco_e', 'Braço esquerdo'], ['coxa_d', 'Coxa direita'], ['coxa_e', 'Coxa esquerda']];
+const MAX_LEITURAS = 3;
+
+/** Avaliações da mais recente para a mais antiga (cópia antiga do aparelho pode não ter a lista). */
+const avaliacoesDe = () => estado.dados?.avaliacoes || [];
+
+function leiturasValidas(v) {
+  return (Array.isArray(v) ? v : [v]).map(Number).filter(n => Number.isFinite(n) && n > 0);
+}
+function mediaDobra(v) {
+  const l = leiturasValidas(v);
+  return l.length ? l.reduce((a, b) => a + b, 0) / l.length : null;
+}
+
+/** Resultados de uma avaliação: médias, soma das 7 dobras, % de gordura, massas e cintura/quadril. */
+function composicao(av) {
+  const medias = Object.fromEntries(DOBRAS.map(([k]) => [k, mediaDobra(av?.dobras?.[k])]));
+  const completas = DOBRAS.every(([k]) => medias[k] != null);
+  const soma = completas ? DOBRAS.reduce((s, [k]) => s + medias[k], 0) : null;
+  const c = av?.circunferencias || {};
+  const r = { medias, soma, rcq: c.cintura > 0 && c.quadril > 0 ? c.cintura / c.quadril : null, densidade: null, gordura: null, massaGorda: null, massaMagra: null };
+  const peso = Number(av?.peso_kg), idade = Number(av?.idade_anos);
+  if (soma != null && idade > 0 && peso > 0) {
+    // Jackson e Pollock (1978), equação de 7 dobras para homens.
+    r.densidade = 1.112 - 0.00043499 * soma + 0.00000055 * soma * soma - 0.00028826 * idade;
+    r.gordura = 495 / r.densidade - 450;          // Siri
+    r.massaGorda = peso * r.gordura / 100;
+    r.massaMagra = peso - r.massaGorda;
+  }
+  return r;
+}
+
+/** Número sem zeros sobrando: 47 → "47"; 3,333 → "3,3". */
+function numeroCurto(n, casas = 1) {
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return '';
+  return Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: casas });
+}
+function variacao(atual, anterior, unidade = '', casas = 1) {
+  if (atual == null || anterior == null) return '';
+  const v = Math.round((atual - anterior) * 10 ** casas) / 10 ** casas;
+  return (v > 0 ? '+' : '') + numeroCurto(v, casas) + unidade;
+}
+function somarDias(iso, dias) {
+  const d = new Date(String(iso).slice(0, 10) + 'T12:00:00');
+  d.setDate(d.getDate() + dias);
+  return d.toISOString().slice(0, 10);
+}
+
+function telaAcademia(idVer = null) {
+  const lista = avaliacoesDe();
+  const av = idVer ? lista.find(a => a.id === idVer) : lista[0];
+  if (idVer && !av) return mostrar(voltar('#/academia'), el('p', { class: 'aviso', text: 'Avaliação não encontrada.' }));
+  const ant = av ? lista[lista.indexOf(av) + 1] || null : null;
+  const ultima = lista[0];
+  const proxima = ultima ? somarDias(ultima.data, DIAS_LEMBRETE_AVALIACAO) : null;
+  const venceu = ultima && diasDesde(ultima.data) >= DIAS_LEMBRETE_AVALIACAO;
+  const m = estado.dados.medidas[0];
+  const mc = estado.dados.medidas.find(x => x.cintura_cm != null);
+  const r = av ? composicao(av) : null, ra = ant ? composicao(ant) : null;
+
+  const cartaoResultado = av ? el('section', { class: 'cartao' },
+    el('div', { class: 'titulo-linha' }, el('h2', { text: 'Avaliação do personal' }), el('span', { class: 'suave', text: dataBr(av.data) })),
+    r.gordura != null ? el('div', { class: 'resumo dois' },
+      el('div', {}, el('small', { text: 'Gordura corporal' }), el('b', { text: numeroCurto(r.gordura) + '%' })),
+      el('div', {}, el('small', { text: 'Massa magra' }), el('b', { text: numeroCurto(r.massaMagra) + ' kg' })),
+      el('div', {}, el('small', { text: 'Massa gorda' }), el('b', { text: numeroCurto(r.massaGorda) + ' kg' })),
+      el('div', {}, el('small', { text: 'Soma das 7 dobras' }), el('b', { text: numeroCurto(r.soma) + ' mm' })))
+      : el('p', { class: 'faixa', text: 'O % de gordura precisa das 7 dobras. Toque em "Corrigir" para completar.' }),
+    ra?.gordura != null && r.gordura != null ? el('p', { class: 'sem-margem' },
+      `Desde ${dataBr(ant.data)}: gordura ${variacao(r.gordura, ra.gordura, ' ponto(s)')}, massa magra ${variacao(r.massaMagra, ra.massaMagra, ' kg')}, ` +
+      `massa gorda ${variacao(r.massaGorda, ra.massaGorda, ' kg')}, soma das dobras ${variacao(r.soma, ra.soma, ' mm')}.`) : null,
+    el('p', { class: 'suave' },
+      [`Peso ${numeroCurto(av.peso_kg)} kg`, `idade ${av.idade_anos} anos`, r.rcq != null ? `cintura/quadril ${numeroBr(r.rcq, 2)}` : null, av.avaliador ? `avaliador: ${av.avaliador}` : null]
+        .filter(Boolean).join(' · ') + '.'),
+    av.observacoes ? el('p', { class: 'suave', text: av.observacoes }) : null,
+    el('a', { href: `#/academia/editar/${av.id}` }, 'Corrigir ou excluir')) : null;
+
+  const linhasCirc = av ? CIRCUNFERENCIAS.filter(([k]) => av.circunferencias?.[k] != null).map(([k, nome]) => el('tr', {},
+    el('td', { text: nome }), el('td', { class: 'num', text: numeroCurto(av.circunferencias[k]) }),
+    el('td', { class: 'num', text: ant ? (variacao(av.circunferencias[k], ant.circunferencias?.[k]) || 'n/d') : 'primeira' }))) : [];
+  const cartaoCirc = linhasCirc.length ? el('section', { class: 'cartao' },
+    el('h2', { text: 'Circunferências (cm)' }),
+    el('div', { class: 'tabela-rolagem' }, el('table', {},
+      el('thead', {}, el('tr', {}, el('th', { text: 'Medida' }), el('th', { class: 'num', text: dataBr(av.data).slice(0, 5) }), el('th', { class: 'num', text: 'Variação' }))),
+      el('tbody', {}, linhasCirc))),
+    el('p', { class: 'suave sem-margem', text: 'Pontos de medida do personal. A cintura no umbigo do IMC é outra série.' })) : null;
+
+  const linhasDobras = av ? DOBRAS.filter(([k]) => r.medias[k] != null).map(([k, nome]) => el('tr', {},
+    el('td', { text: nome }),
+    el('td', { class: 'num suave', text: leiturasValidas(av.dobras[k]).map(n => numeroCurto(n)).join(' · ') }),
+    el('td', { class: 'num', text: numeroCurto(r.medias[k]) }),
+    el('td', { class: 'num', text: ra ? (variacao(r.medias[k], ra.medias[k]) || 'n/d') : 'primeira' }))) : [];
+  const cartaoDobras = linhasDobras.length ? el('section', { class: 'cartao' },
+    el('h2', { text: 'Dobras cutâneas (mm)' }),
+    el('div', { class: 'tabela-rolagem' }, el('table', {},
+      el('thead', {}, el('tr', {}, ...['Ponto', 'Leituras', 'Média', 'Variação'].map((t, i) => el('th', { class: i ? 'num' : null, text: t })))),
+      el('tbody', {}, linhasDobras)))) : null;
+
+  const cartaoHistorico = lista.length ? el('section', { class: 'cartao' },
+    el('h2', { text: 'Histórico de avaliações' }),
+    el('ul', { class: 'lista-simples' }, lista.map(x => {
+      const rx = composicao(x);
+      return el('li', {}, el('a', { href: `#/academia/ver/${x.id}`, class: x === av ? 'atual' : null }, dataBr(x.data)),
+        el('span', { class: 'suave', text: [rx.gordura != null ? numeroCurto(rx.gordura) + '%' : null, numeroCurto(x.peso_kg) + ' kg'].filter(Boolean).join(' · ') }));
+    })),
+    el('p', { class: venceu ? 'faixa' : 'suave', text: venceu ? `Hora da nova avaliação (a última foi em ${dataBr(ultima.data)}).` : `Próxima avaliação a partir de ${dataBr(proxima)}.` })) : null;
+
+  mostrar(
+    idVer ? voltar('#/academia') : null,
+    el('h1', { text: 'Academia' }),
+    av ? null : el('section', { class: 'cartao' },
+      el('h2', { text: 'Nenhuma avaliação ainda' }),
+      el('p', { class: 'suave', text: 'Registre a avaliação do personal: peso, circunferências e as 7 dobras cutâneas. O app calcula o % de gordura e as massas gorda e magra.' })),
+    cartaoResultado, cartaoCirc, cartaoDobras, cartaoHistorico,
+    el('a', { class: 'botao principal largo', href: '#/academia/nova' }, '+ Nova avaliação'),
+    el('p', { class: 'linha-imc' },
+      el('span', { text: m ? `IMC ${numeroBr(m.imc, 1)} · ${dataBr(m.data)} · cintura no umbigo ` +
+        (m.cintura_cm != null ? numeroCurto(m.cintura_cm) + ' cm' : mc ? `${numeroCurto(mc.cintura_cm)} cm (${dataBr(mc.data).slice(0, 5)})` : 'não medida') : 'Sem medições de IMC.' }),
+      el('a', { href: '#/medidas' }, 'Histórico ›')),
+    el('p', { class: 'suave', text: 'Método: 7 dobras de Jackson e Pollock (1978) e fórmula de Siri. É uma estimativa (erro em torno de 3 pontos de %); vale mais a tendência, com o mesmo avaliador. Não substitui avaliação profissional.' })
+  );
+}
+
+function telaFormularioAvaliacao(idEditar = null) {
+  if (estado.semConexao) return mostrar(voltar('#/academia'), el('p', { class: 'aviso', text: 'Sem internet agora. Para registrar a avaliação, conecte-se.' }));
+  const lista = avaliacoesDe();
+  const existente = idEditar ? lista.find(a => a.id === idEditar) : null;
+  if (idEditar && !existente) return mostrar(voltar('#/academia'), el('p', { class: 'aviso', text: 'Avaliação não encontrada.' }));
+  const base = existente || null, anterior = lista[0];
+  const ultimaMedida = estado.dados.medidas[0];
+  // Idade sugerida: a da última avaliação somada aos anos que passaram (dá para corrigir).
+  const idadeSugerida = base ? base.idade_anos : anterior ? anterior.idade_anos + Math.floor(diasDesde(anterior.data) / 365.25) : '';
+
+  const entrada = (id, valor, dica, modo = 'decimal') => el('input', { id, type: 'text', inputmode: modo, placeholder: dica, value: valor ?? '' });
+  const campoData = el('input', { id: 'a-data', type: 'date', max: hojeIso(), value: base?.data || hojeIso() });
+  const campoAvaliador = el('input', { id: 'a-avaliador', type: 'text', maxlength: 120, placeholder: 'Nome do personal', value: base?.avaliador ?? anterior?.avaliador ?? '' });
+  const campoIdade = entrada('a-idade', idadeSugerida === '' ? '' : String(idadeSugerida), 'Ex.: 48', 'numeric');
+  const campoPeso = entrada('a-peso', base ? numeroCurto(base.peso_kg, 2) : '', 'Ex.: 69');
+  const campoObs = el('input', { id: 'a-obs', type: 'text', maxlength: 1000, placeholder: 'Opcional', value: base?.observacoes || '' });
+  const circ = Object.fromEntries(CIRCUNFERENCIAS.map(([k]) => [k, entrada('a-c-' + k, base?.circunferencias?.[k] != null ? numeroCurto(base.circunferencias[k], 2) : '', 'cm')]));
+  const dob = Object.fromEntries(DOBRAS.map(([k]) => {
+    const l = leiturasValidas(base?.dobras?.[k]);
+    return [k, Array.from({ length: MAX_LEITURAS }, (_, i) => entrada(`a-d-${k}-${i + 1}`, l[i] != null ? numeroCurto(l[i], 2) : '', i ? `${i + 1}ª (opcional)` : '1ª leitura'))];
+  }));
+  const mediasTexto = Object.fromEntries(DOBRAS.map(([k]) => [k, el('small', { class: 'suave' })]));
+  // Peso também no IMC (só em avaliação nova; decisão de 17/12/2026).
+  const campoNoImc = el('input', { id: 'a-imc', type: 'checkbox', checked: !existente });
+  const campoCinturaUmbigo = entrada('a-cintura-umbigo', '', 'Opcional, cm');
+  const campoAltura = entrada('a-altura', ultimaMedida ? numeroBr(ultimaMedida.altura_m, 2) : '', 'Ex.: 1,76');
+  const previa = el('p', { class: 'previa', role: 'status' });
+
+  function lerForm() {
+    const circunferencias = {}, dobras = {};
+    for (const [k] of CIRCUNFERENCIAS) { const n = lerNumero(circ[k].value); if (n !== null) circunferencias[k] = n; }
+    for (const [k] of DOBRAS) { const l = dob[k].map(c => lerNumero(c.value)).filter(n => n !== null); if (l.length) dobras[k] = l; }
+    const idade = lerNumero(campoIdade.value);
+    return { data: campoData.value, avaliador: campoAvaliador.value.trim() || null, idade_anos: idade, peso_kg: lerNumero(campoPeso.value),
+      circunferencias, dobras, observacoes: campoObs.value.trim() || null };
+  }
+  function calcular() {
+    const v = lerForm();
+    for (const [k] of DOBRAS) { const md = mediaDobra(v.dobras[k]); mediasTexto[k].textContent = md != null && (v.dobras[k] || []).length > 1 ? `média ${numeroCurto(md)} mm` : ''; }
+    const r = composicao(v);
+    const faltam = DOBRAS.filter(([k]) => r.medias[k] == null).length;
+    previa.textContent = r.gordura != null
+      ? `Soma das dobras ${numeroCurto(r.soma)} mm · gordura ${numeroCurto(r.gordura)}% · massa magra ${numeroCurto(r.massaMagra)} kg · massa gorda ${numeroCurto(r.massaGorda)} kg.`
+      : faltam ? `Faltam ${faltam} dobra(s) para calcular o % de gordura.` : 'Informe peso e idade para calcular.';
+  }
+  for (const c of [campoIdade, campoPeso, ...Object.values(circ), ...Object.values(dob).flat()]) c.addEventListener('input', calcular);
+  calcular();
+
+  const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar');
+  const form = el('form', { novalidate: true },
+    el('div', { class: 'linha-campos' },
+      el('div', { class: 'campo' }, el('label', { for: 'a-data', text: 'Data da avaliação' }), campoData),
+      el('div', { class: 'campo' }, el('label', { for: 'a-avaliador', text: 'Avaliador' }), campoAvaliador)),
+    el('div', { class: 'linha-campos' },
+      el('div', { class: 'campo' }, el('label', { for: 'a-peso', text: 'Peso (kg)' }), campoPeso),
+      el('div', { class: 'campo' }, el('label', { for: 'a-idade', text: 'Idade (anos)' }), campoIdade, el('small', { text: 'Entra na fórmula do % de gordura' }))),
+    el('h2', { text: 'Circunferências (cm)' }),
+    el('div', { class: 'linha-campos' }, CIRCUNFERENCIAS.map(([k, nome]) => el('div', { class: 'campo' }, el('label', { for: 'a-c-' + k, text: nome }), circ[k]))),
+    el('h2', { text: 'Dobras cutâneas (mm)' }),
+    el('p', { class: 'suave', text: 'Até 3 leituras por ponto, como o personal anota (ex.: 4/7/8). Vale a média.' }),
+    DOBRAS.map(([k, nome]) => el('div', { class: 'campo' },
+      el('label', { for: `a-d-${k}-1`, text: nome }), el('div', { class: 'leituras' }, dob[k]), mediasTexto[k])),
+    previa,
+    existente ? null : el('section', { class: 'cartao' },
+      el('label', { class: 'campo marcar', for: 'a-imc' }, campoNoImc, el('span', { text: 'Registrar este peso também no IMC' })),
+      el('div', { class: 'linha-campos' },
+        el('div', { class: 'campo' }, el('label', { for: 'a-cintura-umbigo', text: 'Cintura no umbigo (cm)' }), campoCinturaUmbigo, el('small', { text: 'Mantém a relação cintura/altura do Relatório' })),
+        el('div', { class: 'campo' }, el('label', { for: 'a-altura', text: 'Altura (m)' }), campoAltura))),
+    el('div', { class: 'campo' }, el('label', { for: 'a-obs', text: 'Observações' }), campoObs),
+    el('div', { class: 'acoes' }, botao,
+      existente ? el('button', { class: 'botao perigo', type: 'button', onclick: excluir }, 'Excluir') : null,
+      el('a', { class: 'botao', href: existente ? `#/academia/ver/${existente.id}` : '#/academia' }, 'Cancelar')));
+
+  async function excluir() {
+    if (!confirm(`Excluir a avaliação de ${dataBr(existente.data)}? A medição de IMC do mesmo dia, se houver, continua.`)) return;
+    try {
+      const { error } = await sb.from('avaliacoes').delete().eq('id', existente.id);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/academia';
+    } catch (e) { alert(erroAmigavel(e)); }
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const v = lerForm();
+    if (!v.data || v.data > hojeIso()) return alert('Informe a data (não pode ser no futuro).');
+    if (!v.peso_kg || v.peso_kg < 20 || v.peso_kg > 400) return alert('Peso inválido. Use kg, ex.: 69');
+    if (!Number.isInteger(v.idade_anos) || v.idade_anos < 18 || v.idade_anos > 100) return alert('Idade inválida. Use anos inteiros, ex.: 48');
+    for (const [k, nome] of CIRCUNFERENCIAS) if (v.circunferencias[k] != null && (v.circunferencias[k] < 10 || v.circunferencias[k] > 250)) return alert(`${nome}: medida inválida. Use cm, ex.: 91`);
+    for (const [k, nome] of DOBRAS) if ((v.dobras[k] || []).some(n => n <= 0 || n > 80)) return alert(`${nome}: leitura inválida. Use mm, entre 1 e 80.`);
+    const faltam = DOBRAS.filter(([k]) => !v.dobras[k]).map(([, n]) => n);
+    if (faltam.length && !confirm(`Faltam dobras (${faltam.join(', ')}). Sem as 7, o app não calcula o % de gordura. Salvar assim mesmo?`)) return;
+    const noImc = !existente && campoNoImc.checked;
+    const altura = lerNumero(campoAltura.value), cinturaUmbigo = lerNumero(campoCinturaUmbigo.value);
+    if (noImc && (!altura || altura < 1 || altura > 2.5)) return alert('Para registrar no IMC, informe a altura em metros, ex.: 1,76');
+    if (noImc && cinturaUmbigo !== null && (cinturaUmbigo < 40 || cinturaUmbigo > 250)) return alert('Cintura no umbigo inválida. Use cm, ex.: 82');
+    if (!existente && lista.some(a => a.data === v.data) && !confirm(`Já existe uma avaliação em ${dataBr(v.data)}. Gravar outra no mesmo dia?`)) return;
+    botao.disabled = true;
+    try {
+      const { error } = existente ? await sb.from('avaliacoes').update(v).eq('id', existente.id)
+                                  : await sb.from('avaliacoes').insert(v);
+      if (error) throw error;
+      let aviso = '';
+      if (noImc) {
+        if (estado.dados.medidas.some(x => x.data === v.data)) aviso = `Já havia medição de IMC em ${dataBr(v.data)}; ela foi mantida.`;
+        else {
+          const { error: e2 } = await sb.from('medidas').insert({ data: v.data, peso_kg: v.peso_kg, altura_m: altura, cintura_cm: cinturaUmbigo,
+            observacoes: 'Peso da avaliação do personal' + (v.avaliador ? ` (${v.avaliador})` : '') });
+          if (e2) aviso = 'A avaliação foi salva, mas o peso não entrou no IMC: ' + erroAmigavel(e2);
+        }
+      }
+      await recarregar();
+      if (aviso) alert(aviso);
+      location.hash = existente ? `#/academia/ver/${existente.id}` : '#/academia';
+    } catch (e) { alert(erroAmigavel(e)); botao.disabled = false; }
+  });
+
+  mostrar(voltar(existente ? `#/academia/ver/${existente.id}` : '#/academia', '← Cancelar'),
+    el('h1', { text: existente ? 'Corrigir avaliação' : 'Nova avaliação' }), form);
 }
 
 // ---------------------------------------------------------------------
@@ -980,7 +1258,8 @@ function telaFormularioRemedio(id) {
 // ---------------------------------------------------------------------
 // Importar dados (.json preparado pelo Claude no Projeto "Saúde em dia")
 // Formato: { app: 'saude-em-dia', tipo: 'importacao', versao_formato: 1,
-//            relatorio?: {...}, remedios?: [...], medidas?: [...] }
+//            relatorio?: {...}, remedios?: [...], medidas?: [...],
+//            avaliacoes?: [...] }
 // Os dados de saúde chegam por arquivo, nunca pelo código (o repositório
 // do GitHub é público).
 // ---------------------------------------------------------------------
@@ -1004,11 +1283,13 @@ async function importarDados(arquivo) {
   const relatorio = dados.relatorio && typeof dados.relatorio === 'object' ? dados.relatorio : null;
   const remedios = Array.isArray(dados.remedios) ? dados.remedios : [];
   const medidas = Array.isArray(dados.medidas) ? dados.medidas : [];
+  const avaliacoes = Array.isArray(dados.avaliacoes) ? dados.avaliacoes : [];
   const atualRem = estado.dados.remedios.length;
   const partes = [
     relatorio ? `relatório de ${relatorio.atualizado_em || '?'}` : null,
     remedios.length ? `${remedios.length} remédios/suplementos${atualRem ? ` (SUBSTITUI os ${atualRem} atuais)` : ''}` : null,
-    medidas.length ? `${medidas.length} medição(ões) de IMC (datas repetidas são ignoradas)` : null
+    medidas.length ? `${medidas.length} medição(ões) de IMC (datas repetidas são ignoradas)` : null,
+    avaliacoes.length ? `${avaliacoes.length} avaliação(ões) do personal (datas repetidas são ignoradas)` : null
   ].filter(Boolean);
   if (!partes.length) return alert('O arquivo não tem nada para importar.');
   if (!confirm('Importar:\n- ' + partes.join('\n- ') + '\n\nContinuar?')) return;
@@ -1048,9 +1329,24 @@ async function importarDados(arquivo) {
       }
       feitos.push(`${novas.length} medição(ões)`);
     }
+    if (avaliacoes.length) {
+      const existentes = new Set(avaliacoesDe().map(a => a.data));
+      const so = (obj, chaves, lista) => Object.fromEntries(chaves.map(([k]) => [k, obj?.[k]]).filter(([, v]) => v != null)
+        .map(([k, v]) => [k, lista ? leiturasValidas(v).slice(0, MAX_LEITURAS) : Number(v)]).filter(([, v]) => lista ? v.length : Number.isFinite(v)));
+      const novas = avaliacoes.filter(a => /^\d{4}-\d{2}-\d{2}$/.test(String(a?.data)) && !existentes.has(a.data)).map(a => ({
+        data: a.data, avaliador: a.avaliador ? String(a.avaliador).slice(0, 120) : null, idade_anos: Number(a.idade_anos), peso_kg: Number(a.peso_kg),
+        circunferencias: so(a.circunferencias, CIRCUNFERENCIAS, false), dobras: so(a.dobras, DOBRAS, true),
+        observacoes: a.observacoes ? String(a.observacoes).slice(0, 1000) : null
+      }));
+      if (novas.length) {
+        const { error } = await sb.from('avaliacoes').insert(novas);
+        if (error) throw error;
+      }
+      feitos.push(`${novas.length} avaliação(ões)`);
+    }
     await recarregar();
     alert('Importado: ' + feitos.join(', ') + '.');
-    location.hash = relatorio ? '#/relatorio' : '#/';
+    location.hash = relatorio ? '#/relatorio' : avaliacoes.length ? '#/academia' : '#/';
   } catch (e) {
     alert((feitos.length ? `Parte importada (${feitos.join(', ')}). ` : '') + erroAmigavel(e));
     recarregar().catch(() => {});
@@ -1074,26 +1370,27 @@ const COLUNAS_RESTAURO = {
   exame_arquivos: ['id', 'exame_id', 'nome', 'tipo', 'bytes', 'ordem', 'criado_em'],
   medidas: ['id', 'data', 'peso_kg', 'altura_m', 'cintura_cm', 'observacoes', 'criado_em'],
   remedios: ['id', ...CAMPOS_REMEDIO, 'criado_em', 'atualizado_em'],
-  relatorios: ['id', 'atualizado_em', 'conteudo', 'criado_em']
+  relatorios: ['id', 'atualizado_em', 'conteudo', 'criado_em'],
+  avaliacoes: ['id', 'data', 'avaliador', 'idade_anos', 'peso_kg', 'circunferencias', 'dobras', 'observacoes', 'criado_em', 'atualizado_em']
 };
 const TABELAS_RESTAURO = Object.keys(COLUNAS_RESTAURO);
-const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios' };
+const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal' };
 const ID_SEGURO = /^[0-9A-Za-z-]{1,64}$/;   // uuid; impede caminhos estranhos no Storage
 const SEM_DATAS = new Set(['criado_em', 'atualizado_em']);
 
 /** Lê todas as linhas atuais do servidor, no mesmo formato do backup do Drive. */
 async function lerTudo() {
-  const [exames, exame_arquivos, medidas, remedios, relatorios] = await Promise.all([
+  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes] = await Promise.all([
     lerTabela('exames', 'data', true), lerTabela('exame_arquivos', 'ordem', true), lerTabela('medidas', 'data', true),
-    lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true)]);
-  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios };
+    lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true), lerTabelaOpcional('avaliacoes', 'data', true)]);
+  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes };
 }
 
 /** Confere e organiza o conteúdo do arquivo de backup. */
 function lerArquivoBackup(obj) {
   if (obj?.app !== 'saude-em-dia' || obj?.versao_backup !== 1) throw new Error('formato');
   const lista = (k) => (Array.isArray(obj[k]) ? obj[k] : []).filter(x => x && typeof x === 'object' && ID_SEGURO.test(String(x.id || '')));
-  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios') };
+  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes') };
   // Arquivo antigo do botão "Gerar backup agora" (só o relatório mais recente).
   if (!Array.isArray(obj.relatorios) && obj.relatorio && ID_SEGURO.test(String(obj.relatorio.id || ''))) b.relatorios = [obj.relatorio];
   const idsExames = new Set(b.exames.map(e => e.id));
@@ -1114,7 +1411,8 @@ const EQUIVALENTE = {
   exames: (e) => `${e.data}|${textoChave(e.descricao)}`,
   medidas: (m) => String(m.data),
   remedios: (r) => textoChave(r.nome),
-  relatorios: (r) => `${r.atualizado_em}|${JSON.stringify(r.conteudo)}`
+  relatorios: (r) => `${r.atualizado_em}|${JSON.stringify(r.conteudo)}`,
+  avaliacoes: (a) => String(a.data)
 };
 
 /** O que vai acontecer em cada tabela. */
@@ -1212,7 +1510,7 @@ async function restaurarLaudo(a, arquivo) {
 /** Executa o plano. Primeiro grava, por último apaga (se parar no meio, nada some). */
 async function executarRestauro(plano, mapaLaudos, avisar) {
   const feito = { inseridos: 0, atualizados: 0, apagados: 0, laudos: 0, faltaram: [] };
-  for (const t of ['exames', 'medidas', 'remedios', 'relatorios']) {
+  for (const t of ['exames', 'medidas', 'remedios', 'relatorios', 'avaliacoes']) {
     if (plano.inserir[t].length) { avisar(`${NOMES_TABELA[t]}: gravando ${plano.inserir[t].length}…`); await inserirLinhas(t, plano.inserir[t]); feito.inseridos += plano.inserir[t].length; }
     if (plano.atualizar[t].length) { avisar(`${NOMES_TABELA[t]}: atualizando ${plano.atualizar[t].length}…`); await atualizarLinhas(t, plano.atualizar[t]); feito.atualizados += plano.atualizar[t].length; }
   }
@@ -1238,7 +1536,7 @@ async function executarRestauro(plano, mapaLaudos, avisar) {
     await apagarLinhas('exames', plano.apagar.exames);
     feito.apagados += plano.apagar.exames.length;
   }
-  for (const t of ['medidas', 'remedios', 'relatorios']) {
+  for (const t of ['medidas', 'remedios', 'relatorios', 'avaliacoes']) {
     if (plano.apagar[t].length) { await apagarLinhas(t, plano.apagar[t]); feito.apagados += plano.apagar[t].length; }
   }
   return feito;
@@ -1251,7 +1549,8 @@ function trocarFilhos(no, ...filhos) {
 const rotuloExame = (e) => `${dataBr(e.data)}: ${e.descricao}`;
 const ROTULO = {
   exames: rotuloExame, exame_arquivos: (a) => a.nome, medidas: (m) => `medição de ${dataBr(m.data)}`,
-  remedios: (r) => r.nome, relatorios: (r) => `relatório de ${dataBr(r.atualizado_em)}`
+  remedios: (r) => r.nome, relatorios: (r) => `relatório de ${dataBr(r.atualizado_em)}`,
+  avaliacoes: (a) => `avaliação de ${dataBr(a.data)}`
 };
 
 function telaRestaurar() {
@@ -1290,7 +1589,7 @@ function telaRestaurar() {
     } catch (e) { situacao.className = 'erro'; situacao.textContent = erroAmigavel(e); return; }
     const b = r.backup;
     situacao.textContent = `Backup de ${b.gerado_em ? new Date(b.gerado_em).toLocaleString('pt-BR') : 'data desconhecida'}: ` +
-      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios.`;
+      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios, ${b.avaliacoes.length} avaliações.`;
     cartaoLaudos.hidden = false; cartaoModo.hidden = false; cartaoFim.hidden = true;
     desenhar();
   }
@@ -1327,7 +1626,7 @@ function telaRestaurar() {
       if (apagar) partes.push(`${apagar} a APAGAR`);
       return el('li', { text: `${NOMES_TABELA[t]}: ${partes.join(', ') || 'nada'}` });
     });
-    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
+    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
     const nada = TABELAS_RESTAURO.every(t => !plano.atualizar[t].length && !plano.apagar[t].length && (t === 'exame_arquivos' ? !mapa.size : !plano.inserir[t].length));
     trocarFilhos(resumo, 
       el('ul', {}, linhas),
@@ -1474,6 +1773,8 @@ function proximaMedicao(iso) {
 function secaoImc(r) {
   const lista = estado.dados.medidas; // mais recente primeiro
   const u = lista[0], p = lista[1];
+  // Medição feita só com o peso (ex.: avaliação do personal): mostra a última cintura medida, com a data.
+  const uc = lista.find(m => m.cintura_cm != null) || null;
   let ultima;
   if (!u) {
     ultima = el('p', { class: 'vazio', text: 'Nenhuma medição registrada ainda. Ao informar data, peso, altura e cintura, o primeiro cálculo aparece aqui e na tabela.' });
@@ -1490,8 +1791,8 @@ function secaoImc(r) {
       el('div', { class: 'imc-grande' }, el('strong', { text: numeroBr(imc, 1) }),
         el('span', { text: `kg/m² em ${dataBr(u.data)} (${numeroBr(u.peso_kg, 1)} kg, ${numeroBr(u.altura_m, 2)} m)` })),
       el('p', { class: 'suave' }, `Pela tabela da OMS para adultos, ${cat}. O número sozinho não descreve a saúde: compare com a cintura e com a evolução ao longo do tempo.${mudanca}`),
-      u.cintura_cm != null ? el('p', { class: 'suave' }, el('strong', { text: `Cintura ${numeroBr(u.cintura_cm, 1)} cm` }), ', relação cintura/altura ',
-        el('strong', { text: numeroBr(u.cintura_altura, 2) }), ` (${Number(u.cintura_altura) < 0.5 ? 'abaixo de 0,5, a referência do NICE' : 'igual ou acima de 0,5, a referência do NICE'}).`) : null,
+      uc ? el('p', { class: 'suave' }, el('strong', { text: `Cintura ${numeroBr(uc.cintura_cm, 1)} cm` }), uc !== u ? ` (última medida, em ${dataBr(uc.data)})` : '', ', relação cintura/altura ',
+        el('strong', { text: numeroBr(uc.cintura_altura, 2) }), ` (${Number(uc.cintura_altura) < 0.5 ? 'abaixo de 0,5, a referência do NICE' : 'igual ou acima de 0,5, a referência do NICE'}).`) : null,
       u.observacoes ? el('p', { class: 'suave', text: 'Obs.: ' + u.observacoes }) : null,
       el('p', { class: 'suave', text: `Próxima medição sugerida: a partir de ${proximaMedicao(u.data)}.` }));
   }
@@ -1996,7 +2297,7 @@ function telaAjustes() {
     const d = estado.dados;
     const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(),
       exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios,
-      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []) }, null, 2);
+      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [] }, null, 2);
     await entregarArquivo(new Blob([conteudo], { type: 'application/json' }), `backup-saude-em-dia-${hojeIso()}.json`);
     ev.target.textContent = 'Backup gerado ✓';
   }
@@ -2015,7 +2316,7 @@ function telaAjustes() {
       estado.dados?.salva_em ? el('p', { class: 'suave', text: `Dados atualizados em ${new Date(estado.dados.salva_em).toLocaleString('pt-BR')}.` }) : null),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Importar dados' }),
-      el('p', { class: 'suave', text: 'Arquivo .json preparado pelo Claude no Projeto "Saúde em dia" (relatório atualizado, remédios ou medidas). Os dados de saúde nunca ficam no código do app.' }),
+      el('p', { class: 'suave', text: 'Arquivo .json preparado pelo Claude no Projeto "Saúde em dia" (relatório atualizado, remédios, medidas ou avaliações do personal). Os dados de saúde nunca ficam no código do app.' }),
       el('label', { class: 'botao', for: 'imp-arquivo' }, '📥 Escolher arquivo .json'),
       el('input', { id: 'imp-arquivo', type: 'file', accept: 'application/json,.json', class: 'arquivo-oculto', onchange: (ev) => { importarDados(ev.target.files[0]); ev.target.value = ''; } })),
     el('section', { class: 'cartao' },
@@ -2048,7 +2349,7 @@ async function rotear() {
     if (!confirm('Sair sem salvar? As páginas escaneadas serão descartadas.')) { history.back(); return; }
   }
   if (a !== 'exame-novo' && a !== 'exame-editar') limparRascunho();
-  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'medidas', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
+  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
   try {
     if (a === 'exames') return telaExames();
     if (a === 'exame' && b) return await telaExame(b);
@@ -2057,6 +2358,10 @@ async function rotear() {
     if (a === 'medidas' && b === 'nova') return telaFormularioMedidas();
     if (a === 'medidas' && b === 'editar' && c) return telaFormularioMedidas(c);
     if (a === 'medidas') return telaMedidas();
+    if (a === 'academia' && b === 'nova') return telaFormularioAvaliacao();
+    if (a === 'academia' && b === 'editar' && c) return telaFormularioAvaliacao(c);
+    if (a === 'academia' && b === 'ver' && c) return telaAcademia(c);
+    if (a === 'academia') return telaAcademia();
     if (a === 'remedios') return telaRemedios();
     if (a === 'relatorio') return telaRelatorio(b);
     if (a === 'remedio' && b) return telaFormularioRemedio(b);

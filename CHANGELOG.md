@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## Versão 4 (17/12/2026) · Aba Academia (entrega 1 de 3)
+
+- Nova aba **Academia** no lugar da aba IMC: avaliações do personal com data, avaliador, idade, peso, 8 circunferências (tórax, cintura, abdômen, quadril, braços e coxas) e as 7 dobras cutâneas com até 3 leituras por ponto.
+- Cálculos na hora, a partir das leituras (nada calculado fica gravado): média de cada dobra, soma das 7 dobras, densidade pela equação de 7 dobras de Jackson e Pollock (1978), % de gordura pela fórmula de Siri, massas gorda e magra, cintura/quadril e variação para a avaliação anterior.
+- Histórico de avaliações, avaliação antiga aberta pelo histórico, corrigir e excluir, lembrete depois de 90 dias (na aba e no Início).
+- Ao salvar uma avaliação nova, o peso entra também no IMC (com cintura no umbigo opcional); se já houver medição no dia, ela é mantida. O IMC virou uma linha discreta no fim da aba, com link para o histórico.
+- Importar dados aceita `avaliacoes`; backup do Drive (`supabase/05-academia.sql`), "Gerar backup agora" e "Restaurar backup" incluem as avaliações.
+- Se o script 05 ainda não tiver rodado, o app abre normalmente com a aba vazia.
+- Fotos (corpo e ficha do personal) e comparação lado a lado ficam para a entrega 2.
+
 ## Revisão do backup (02/12/2026) · manter o Supabase ativo
 
 - `backup-drive/Codigo.gs`: nova função `manterAtivo`, que a cada 6 horas faz uma consulta pequena e só de leitura (`backup_laudos`, protegida pela chave de backup, sem dados de saúde). O plano Free do Supabase pausa projetos com pouca atividade na semana, e o backup de segunda e quinta não basta. Mesma solução do Receitas na mão.

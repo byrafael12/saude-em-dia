@@ -1,6 +1,6 @@
 # Saúde em dia
 
-App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela câmera ou enviados como arquivo), ver o relatório para o médico (resumo, exames, evolução, perguntas, limitações), acompanhar IMC e cintura e manter a lista oficial de remédios e suplementos. Organiza informações; não substitui avaliação médica.
+App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela câmera ou enviados como arquivo), ver o relatório para o médico (resumo, exames, evolução, perguntas, limitações), acompanhar IMC e cintura, registrar as avaliações do personal (aba Academia) e manter a lista oficial de remédios e suplementos. Organiza informações; não substitui avaliação médica.
 
 ## Como roda (versão 2, 15/11/2026)
 
@@ -10,6 +10,7 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 - Laudos na pasta privada `laudos` do Storage (PDF, JPG, PNG ou WEBP, até 20 MB). As fotos do scanner são reduzidas e juntadas num único PDF no próprio aparelho, antes do envio.
 - Cada tabela tem Row Level Security (RLS) forçada: cada pessoa logada só lê e grava as próprias linhas; sem login não há acesso.
 - `service-worker.js` e uma cópia dos dados no aparelho (IndexedDB) permitem ver tudo sem internet; gravar e abrir laudos pedem conexão.
+- Aba Academia (versão 4): avaliações do personal a cada 3 meses. O banco guarda só as leituras; o app calcula na hora a soma das 7 dobras, a densidade (Jackson e Pollock, 1978), o % de gordura (Siri), as massas gorda e magra e a variação para a avaliação anterior. Onde há mais de uma leitura no mesmo ponto, vale a média.
 - Sem IA nesta versão. Os valores dos exames são analisados fora do app, no Projeto "Saúde em dia" do Claude, que entrega um arquivo .json; o app importa esse arquivo (Ajustes > Importar dados) e mostra o relatório. IMC e remédios do relatório vêm ao vivo das tabelas.
 
 ## Backup automático (versão 2, Entrega 2)
@@ -40,3 +41,4 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 2. `02-fechar-rls-auto-enable.sql`: fecha a função `rls_auto_enable` (mesma correção do Receitas na mão e do Controle Financeiro).
 4. `04-backup.sql`: funções `backup_saude` e `backup_laudos` (só leitura, com chave de backup) para o backup automático no Drive.
 3. `03-remedios-md.sql`: monta o texto de "Remédios e suplementos.md" no banco (botão "Baixar .md" do app e atualização automática do arquivo no notebook, por chave cujo hash fica no esquema `privado`).
+5. `05-academia.sql`: tabela `avaliacoes` (avaliações do personal: idade, peso, circunferências e dobras cutâneas com até 3 leituras), com RLS; inclui as avaliações no `backup_saude`.
