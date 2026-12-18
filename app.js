@@ -1,9 +1,9 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 5: fotos na aba Academia)
+   Saúde em dia · app.js (versão 6: gráfico de evolução e Academia no Relatório)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
-   % de gordura e fotos); remédios e suplementos; compartilhar no WhatsApp;
+   % de gordura, fotos e gráfico de evolução); remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -27,7 +27,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '5';  // Fotos na aba Academia (17/12/2026)
+const VERSAO = '6';  // Gráfico de evolução e Academia no Relatório (17/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -995,6 +995,7 @@ function telaAcademia(idVer = null) {
     av ? null : el('section', { class: 'cartao' },
       el('h2', { text: 'Nenhuma avaliação ainda' }),
       el('p', { class: 'suave', text: 'Registre a avaliação do personal: peso, circunferências e as 7 dobras cutâneas. O app calcula o % de gordura e as massas gorda e magra.' })),
+    !idVer && av ? cartaoEvolucao(proxima) : null,
     cartaoResultado, av ? cartaoFotos(av) : null, cartaoCirc, cartaoDobras, cartaoHistorico,
     el('a', { class: 'botao principal largo', href: '#/academia/nova' }, '+ Nova avaliação'),
     el('p', { class: 'linha-imc' },
@@ -1003,6 +1004,160 @@ function telaAcademia(idVer = null) {
       el('a', { href: '#/medidas' }, 'Histórico ›')),
     el('p', { class: 'suave', text: 'Método: 7 dobras de Jackson e Pollock (1978) e fórmula de Siri. É uma estimativa (erro em torno de 3 pontos de %); vale mais a tendência, com o mesmo avaliador. Não substitui avaliação profissional.' })
   );
+}
+
+// ---------------------------------------------------------------------
+// Evolução da Academia (versão 6, 17/12/2026): gráfico próprio, sem faixas
+// de referência (decisão de 17/12), eixo de datas real e até 2 séries
+// (cintura do personal e cintura no umbigo, separadas).
+// ---------------------------------------------------------------------
+const SERIES_ACADEMIA = [['gordura', '% gordura'], ['dobras', 'Soma das dobras'], ['magra', 'Massa magra'], ['peso', 'Peso'], ['cintura', 'Cintura']];
+let serieAcademia = 'gordura';
+
+function pontosValidos(lista) {
+  return lista.filter(p => p.data && p.valor != null && Number.isFinite(Number(p.valor)) && Number(p.valor) > 0)
+    .map(p => ({ data: String(p.data).slice(0, 10), valor: Number(p.valor) }))
+    .sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+}
+
+/** Dados de uma série do gráfico, da data mais antiga para a mais recente. */
+function dadosSerieAcademia(chave) {
+  const avs = avaliacoesDe().map(a => ({ a, r: composicao(a) }));
+  const med = estado.dados.medidas || [];
+  const daAv = (f) => pontosValidos(avs.map(({ a, r }) => ({ data: a.data, valor: f(a, r) })));
+  switch (chave) {
+    case 'dobras': return { titulo: 'Soma das 7 dobras', unidade: 'mm', casas: 1, quem: 'avaliação', series: [{ nome: 'Soma', pontos: daAv((a, r) => r.soma) }] };
+    case 'magra': return { titulo: 'Massa magra', unidade: 'kg', casas: 1, quem: 'avaliação', series: [{ nome: 'Massa magra', pontos: daAv((a, r) => r.massaMagra) }] };
+    case 'peso': {
+      // Peso: medições do IMC (que já recebem o peso das avaliações) e avaliações sem medição no mesmo dia.
+      const datas = new Set(med.map(m => String(m.data).slice(0, 10)));
+      const pontos = pontosValidos([...med.map(m => ({ data: m.data, valor: m.peso_kg })),
+        ...avs.filter(({ a }) => !datas.has(String(a.data).slice(0, 10))).map(({ a }) => ({ data: a.data, valor: a.peso_kg }))]);
+      return { titulo: 'Peso', unidade: 'kg', casas: 1, quem: 'medição', series: [{ nome: 'Peso', pontos }] };
+    }
+    case 'cintura': return { titulo: 'Cintura', unidade: 'cm', casas: 1, quem: 'medida', series: [
+      { nome: 'Cintura do personal', pontos: daAv((a) => a.circunferencias?.cintura) },
+      { nome: 'Cintura no umbigo', pontos: pontosValidos(med.map(m => ({ data: m.data, valor: m.cintura_cm }))), tracejada: true }] };
+    default: return { titulo: 'Gordura corporal', unidade: '%', casas: 1, quem: 'avaliação', series: [{ nome: 'Gordura', pontos: daAv((a, r) => r.gordura) }] };
+  }
+}
+
+/** Gráfico de linhas por data (SVG montado no aparelho; sem estilo inline, por causa da CSP). */
+function graficoEvolucao(def) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = (tag, attrs, texto) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    if (texto !== undefined) n.textContent = texto;
+    return n;
+  };
+  const W = 320, H = 165, L = 38, R = 18, T = 20, B = 26;
+  const series = def.series.filter(x => x.pontos.length);
+  const todos = series.flatMap(x => x.pontos);
+  const fmt = (v) => numeroCurto(v, def.casas);
+  const dia = (iso) => new Date(iso + 'T12:00:00').getTime();
+  const tempos = todos.map(p => dia(p.data)), t0 = Math.min(...tempos), t1 = Math.max(...tempos);
+  const vals = todos.map(p => p.valor), mn = Math.min(...vals), mx = Math.max(...vals);
+  const folga = (mx - mn) * 0.25 || Math.max(1, mx * 0.08);
+  const y0 = Math.max(0, mn - folga), y1 = mx + folga;
+  const X = (iso) => t1 === t0 ? (L + W - R) / 2 : L + (W - L - R) * (dia(iso) - t0) / (t1 - t0);
+  const Y = (v) => T + (H - T - B) * (1 - (v - y0) / (y1 - y0));
+  const resumo = series.map(x => `${x.nome}: ` + x.pontos.map(p => `${dataBr(p.data)} ${fmt(p.valor)} ${def.unidade}`).join(', ')).join('; ');
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${def.titulo}. ${resumo}` });
+  for (const f of [0, 0.5, 1]) {
+    const v = y0 + (y1 - y0) * f;
+    s.append(svg('line', { x1: L, x2: W - R, y1: Y(v).toFixed(1), y2: Y(v).toFixed(1), class: f ? 'g-grade' : 'g-eixo' }));
+    s.append(svg('text', { x: L - 6, y: (Y(v) + 3.5).toFixed(1), 'text-anchor': 'end', class: 'g-rotulo' }, fmt(v)));
+  }
+  series.forEach((x, si) => {
+    const pts = x.pontos;
+    if (pts.length > 1) s.append(svg('path', { d: pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.data).toFixed(1)} ${Y(p.valor).toFixed(1)}`).join(' '), class: 'g-linha' + (x.tracejada ? ' b' : '') }));
+    pts.forEach((p, i) => {
+      const ultimo = i === pts.length - 1;
+      s.append(svg('circle', { cx: X(p.data).toFixed(1), cy: Y(p.valor).toFixed(1), r: ultimo ? 4.5 : 3.5, class: 'g-ponto' + (x.tracejada ? ' b' : '') }));
+      if (pts.length <= 6 || ultimo) {
+        const xi = X(p.data), ancora = xi < L + 20 ? 'start' : xi > W - R - 20 ? 'end' : 'middle';
+        // 2ª série: rótulo embaixo do ponto, para não encostar no da 1ª.
+        s.append(svg('text', { x: xi.toFixed(1), y: (Y(p.valor) + (si ? 15 : -9)).toFixed(1), 'text-anchor': ancora, class: 'g-valor' }, fmt(p.valor)));
+      }
+    });
+  });
+  const datas = [...new Set(todos.map(p => p.data))].sort();
+  // Datas no eixo: a mais recente sempre; as outras só se não encostarem na vizinha (cerca de 48 px).
+  const mostrarDatas = [];
+  for (const d of [...datas].reverse()) {
+    if (!mostrarDatas.length || Math.abs(X(mostrarDatas[mostrarDatas.length - 1]) - X(d)) >= 48) mostrarDatas.push(d);
+  }
+  if (datas.length > 1 && !mostrarDatas.includes(datas[0]) && mostrarDatas.length > 1) mostrarDatas[mostrarDatas.length - 1] = datas[0];
+  for (const d of mostrarDatas) {
+    const xi = X(d), ancora = datas.length === 1 ? 'middle' : xi < L + 20 ? 'start' : xi > W - R - 20 ? 'end' : 'middle';
+    s.append(svg('text', { x: xi.toFixed(1), y: H - 8, 'text-anchor': ancora, class: 'g-rotulo' }, dataBr(d).replace(/\/(\d\d)(\d\d)$/, '/$2')));
+  }
+  return s;
+}
+
+function cartaoEvolucao(proximaAvaliacao) {
+  const area = el('div', { class: 'evolucao-area' });
+  const botoes = el('div', { class: 'filtros', role: 'group', 'aria-label': 'Escolher a medida do gráfico' });
+  const unid = { '%': ' ponto(s)', kg: ' kg', mm: ' mm', cm: ' cm' };
+  function desenhar() {
+    for (const b of botoes.children) b.setAttribute('aria-pressed', String(b.dataset.serie === serieAcademia));
+    const def = dadosSerieAcademia(serieAcademia);
+    const comDados = def.series.filter(x => x.pontos.length);
+    if (!comDados.length) return area.replaceChildren(el('p', { class: 'suave sem-margem', text: 'Sem dados para esta medida ainda.' }));
+    const frases = def.series.map(x => {
+      const p = x.pontos, u = p[p.length - 1], a = p[p.length - 2];
+      const pre = def.series.length > 1 ? `${x.nome}: ` : '';
+      if (!p.length) return `${pre}sem medidas ainda.`;
+      const valor = `${numeroCurto(u.valor, def.casas)}${def.unidade === '%' ? '%' : ' ' + def.unidade}`;
+      if (!a) return `${pre}${valor} em ${dataBr(u.data)}. A linha aparece com a 2ª ${def.quem}` +
+        (def.quem === 'avaliação' && proximaAvaliacao ? `, a partir de ${dataBr(proximaAvaliacao)}.` : '.');
+      return `${pre}${valor} em ${dataBr(u.data)} (${variacao(u.valor, a.valor, unid[def.unidade], def.casas)} desde ${dataBr(a.data)}).`;
+    });
+    area.replaceChildren(
+      ...(def.series.length > 1 ? [el('div', { class: 'g-legenda' }, def.series.map(x => el('span', {},
+        el('i', { class: 'g-amostra' + (x.tracejada ? ' b' : ''), 'aria-hidden': 'true' }), x.nome)))] : []),
+      graficoEvolucao(def),
+      ...frases.map(t => el('p', { class: 'suave sem-margem', text: t })));
+  }
+  for (const [k, nome] of SERIES_ACADEMIA) {
+    const b = el('button', { type: 'button', class: 'filtro', 'aria-pressed': 'false' }, nome);
+    b.dataset.serie = k;
+    b.addEventListener('click', () => { serieAcademia = k; desenhar(); });
+    botoes.append(b);
+  }
+  desenhar();
+  return el('section', { class: 'cartao evolucao' }, el('h2', { text: 'Evolução' }), botoes, area);
+}
+
+/** Seção 4 do Relatório: resumo da última avaliação do personal e histórico (opção B, 17/12/2026). */
+const NOTA_METODO_ACADEMIA = 'Estimativa por dobras cutâneas (7 dobras de Jackson e Pollock, 1978, e fórmula de Siri), medidas pelo personal. Pode diferir cerca de 3 pontos de % de um exame de laboratório (DXA); para acompanhar, vale mais a tendência com o mesmo avaliador.';
+function linhasAcademiaRelatorio() {
+  return avaliacoesDe().map((a, i, l) => ({ a, r: composicao(a), ant: l[i + 1] || null }));
+}
+function blocoAcademiaRelatorio() {
+  const linhas = linhasAcademiaRelatorio();
+  if (!linhas.length) return null;
+  const { a, r, ant } = linhas[0], ra = ant ? composicao(ant) : null;
+  const v = (atual, antes) => ra && atual != null && antes != null ? el('i', { class: 'variacao', text: ' ' + variacao(atual, antes) }) : null;
+  return el('div', { class: 'cartao' },
+    el('h3', { text: `Avaliação do personal · ${dataBr(a.data)}` }),
+    r.gordura != null ? el('div', { class: 'resumo dois' },
+      el('div', {}, el('small', { text: 'Gordura' }), el('b', {}, numeroCurto(r.gordura) + '%', v(r.gordura, ra?.gordura))),
+      el('div', {}, el('small', { text: 'Massa magra' }), el('b', {}, numeroCurto(r.massaMagra) + ' kg', v(r.massaMagra, ra?.massaMagra))),
+      el('div', {}, el('small', { text: 'Massa gorda' }), el('b', {}, numeroCurto(r.massaGorda) + ' kg', v(r.massaGorda, ra?.massaGorda))),
+      el('div', {}, el('small', { text: 'Soma das 7 dobras' }), el('b', {}, numeroCurto(r.soma) + ' mm', v(r.soma, ra?.soma))))
+      : el('p', { class: 'suave', text: 'Avaliação sem as 7 dobras completas; o % de gordura não foi calculado.' }),
+    el('p', { class: 'suave', text: (ant ? `Variação desde ${dataBr(ant.data)}.` : 'Primeira avaliação; a variação aparece a partir da próxima.') +
+      (r.rcq != null ? ` Cintura/quadril ${numeroBr(r.rcq, 2)}.` : '') }),
+    el('div', { class: 'tabela-rolagem' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Data', 'Peso (kg)', 'Gordura (%)', 'Massa magra (kg)', 'Soma dobras (mm)'].map((t, i) => el('th', { class: i ? 'num' : null, text: t })))),
+      el('tbody', {}, linhas.map(({ a: x, r: rx }) => el('tr', {},
+        el('td', { text: dataBr(x.data) }), el('td', { class: 'num', text: numeroCurto(x.peso_kg) }),
+        el('td', { class: 'num', text: rx.gordura != null ? numeroCurto(rx.gordura) : '' }),
+        el('td', { class: 'num', text: rx.massaMagra != null ? numeroCurto(rx.massaMagra) : '' }),
+        el('td', { class: 'num', text: rx.soma != null ? numeroCurto(rx.soma) : '' })))))),
+    el('p', { class: 'suave', text: NOTA_METODO_ACADEMIA }));
 }
 
 function telaFormularioAvaliacao(idEditar = null) {
@@ -2009,6 +2164,7 @@ function secaoImc(r) {
     el('td', { class: 'num', text: m.cintura_cm != null ? numeroBr(m.cintura_cm, 1) : '' }), el('td', { class: 'num', text: m.cintura_altura != null ? numeroBr(m.cintura_altura, 2) : '' })));
   return [
     r?.imc?.intro ? el('p', { text: r.imc.intro }) : null,
+    blocoAcademiaRelatorio(),
     el('div', { class: 'cartao' }, el('h3', { text: 'Medição mais recente' }), ultima,
       el('a', { class: 'botao pequeno nao-imprimir', href: '#/medidas/nova' }, '⚖ Registrar medição')),
     el('div', { class: 'cartao' }, el('h3', { text: 'Histórico' }),
@@ -2221,8 +2377,28 @@ function gerarPdfRelatorio(sel = new Set(['resumo', 'exames', 'evolucao', 'imc',
 
   // 4. IMC (ao vivo)
   if (sel.has('imc')) {
-    secao(4, 'IMC');
+    secao(4, tituloSecaoImc());
     if (r.imc?.intro) paragrafo(r.imc.intro, { tam: 9, cor: COR.suave, depois: 6 });
+    const academia = linhasAcademiaRelatorio();
+    if (academia.length) {
+      const { a, r: ra0, ant } = academia[0], rant = ant ? composicao(ant) : null;
+      const vv = (x, z, u) => rant && x != null && z != null ? ` (${variacao(x, z, u)})` : '';
+      paragrafo([{ t: `Avaliação do personal em ${dataBr(a.data)}`, b: true, c: COR.destaque }], { tam: 10.5, depois: 2 });
+      paragrafo(ra0.gordura != null
+        ? [{ t: `Gordura ${numeroCurto(ra0.gordura)}%`, b: true }, { t: vv(ra0.gordura, rant?.gordura, ' ponto(s)') + '; ' },
+          { t: `massa magra ${numeroCurto(ra0.massaMagra)} kg`, b: true }, { t: vv(ra0.massaMagra, rant?.massaMagra, ' kg') + '; ' },
+          { t: `massa gorda ${numeroCurto(ra0.massaGorda)} kg` }, { t: vv(ra0.massaGorda, rant?.massaGorda, ' kg') + '; ' },
+          { t: `soma das 7 dobras ${numeroCurto(ra0.soma)} mm` }, { t: vv(ra0.soma, rant?.soma, ' mm') + '.' }]
+        : 'Avaliação sem as 7 dobras completas; o % de gordura não foi calculado.', { tam: 10, depois: 2 });
+      paragrafo((ant ? `Variação desde ${dataBr(ant.data)}.` : 'Primeira avaliação; a variação aparece a partir da próxima.') +
+        (ra0.rcq != null ? ` Cintura/quadril ${numeroBr(ra0.rcq, 2)}.` : ''), { tam: 9, cor: COR.suave, depois: 2 });
+      const colA = [['Data', 0], ['Peso (kg)', 80], ['Gordura (%)', 160], ['Massa magra (kg)', 250], ['Soma dobras (mm)', 360]];
+      const linhaA = (vals, neg, cor) => { garantir(14); y -= 13; ops.push(`BT ${M} ${(y + 3).toFixed(2)} Td ` + vals.map((v, i) => `/${neg ? 'F2' : 'F1'} 8.5 Tf ${cor} rg ${i ? (colA[i][1] - colA[i - 1][1]) + ' 0 Td ' : ''}${textoPdf(v)} Tj`).join(' ') + ' ET'); };
+      linhaA(colA.map(c => c[0]), true, COR.suave);
+      for (const { a: x, r: rx } of academia) linhaA([dataBr(x.data), numeroCurto(x.peso_kg), rx.gordura != null ? numeroCurto(rx.gordura) : '', rx.massaMagra != null ? numeroCurto(rx.massaMagra) : '', rx.soma != null ? numeroCurto(rx.soma) : ''], false, COR.texto);
+      y -= 4;
+      paragrafo(NOTA_METODO_ACADEMIA, { tam: 8, cor: COR.suave, depois: 8 });
+    }
     const med = estado.dados.medidas;
     if (!med.length) paragrafo('Nenhuma medição registrada.', { tam: 9.5 });
     else {
@@ -2342,7 +2518,8 @@ function painelPdf() {
   return painel;
 }
 
-const SECOES = [['resumo', 'Resumo simples'], ['exames', 'Exames'], ['evolucao', 'Evolução'], ['imc', 'IMC'], ['medico', 'Conversar com o médico'], ['limites', 'Limitações'], ['uso', 'Remédios e suplementos']];
+const tituloSecaoImc = () => avaliacoesDe().length ? 'IMC e composição corporal' : 'IMC';
+const SECOES = [['resumo', 'Resumo simples'], ['exames', 'Exames'], ['evolucao', 'Evolução'], ['imc', 'IMC e composição'], ['medico', 'Conversar com o médico'], ['limites', 'Limitações'], ['uso', 'Remédios e suplementos']];
 
 function telaRelatorio(irPara) {
   const rel = estado.dados.relatorio;
@@ -2399,7 +2576,7 @@ function telaRelatorio(irPara) {
     secao('evolucao', 3, 'Evolução', el('p', { text: r.evolucao?.intro || '' }),
       el('div', { class: 'graficos' }, (r.evolucao?.graficos || []).map(grafico)),
       el('div', { class: 'tendencias' }, (r.evolucao?.tendencias || []).map(t => el('div', { class: 'tendencia' }, selo(t.tipo, t.selo), textoRico('p', t.texto, { class: 'sem-margem' }))))),
-    secao('imc', 4, 'IMC', secaoImc(r)),
+    secao('imc', 4, tituloSecaoImc(), secaoImc(r)),
     secao('medico', 5, 'O que conversar com o médico', el('ol', { class: 'perguntas' }, (r.medico || []).map(q => textoRico('li', q)))),
     secao('limites', 6, 'Limitações',
       el('ul', { class: 'limites' }, (r.limitacoes || []).map(t => textoRico('li', t))),

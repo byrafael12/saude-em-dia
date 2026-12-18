@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## Versão 6 (17/12/2026) · Evolução da Academia e resumo no Relatório (entrega 3 de 3)
+
+- Aba Academia: cartão **Evolução** no topo, com gráfico de linha por data e 5 opções: % de gordura, soma das dobras, massa magra, peso e cintura. Sem faixas de referência (decisão de 17/12/2026).
+- Cintura em 2 linhas separadas: a do personal (contínua) e a do umbigo, do IMC (tracejada), com legenda.
+- O peso usa as medições do IMC (que já recebem o peso das avaliações). Com 1 ponto só, o gráfico mostra o ponto e avisa quando a linha aparece.
+- Embaixo do gráfico, o último valor e a variação para o anterior. O gráfico é desenhado pelo próprio app (SVG), sem biblioteca externa e sem mudar a política de segurança da página.
+- Relatório, seção 4, agora "IMC e composição corporal" quando há avaliação: cartão da última avaliação do personal (gordura, massa magra, massa gorda, soma das dobras, com a variação), tabela com todas as avaliações e nota do método (erro em torno de 3 pontos de % frente ao DXA). Entra também no PDF.
+- Nada muda no banco, no backup nem no Apps Script.
+
 ## Versão 5 (17/12/2026) · Fotos na aba Academia (entrega 2 de 3)
 
 - Cada avaliação ganha 4 fotos: frente, lado, costas e a ficha do personal. Tirar pela câmera ou escolher da galeria; trocar e apagar pela tela da foto.

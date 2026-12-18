@@ -12,6 +12,7 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 - `service-worker.js` e uma cópia dos dados no aparelho (IndexedDB) permitem ver tudo sem internet; gravar e abrir laudos pedem conexão.
 - Aba Academia (versão 4): avaliações do personal a cada 3 meses. O banco guarda só as leituras; o app calcula na hora a soma das 7 dobras, a densidade (Jackson e Pollock, 1978), o % de gordura (Siri), as massas gorda e magra e a variação para a avaliação anterior. Onde há mais de uma leitura no mesmo ponto, vale a média.
 - Fotos da Academia (versão 5): frente, lado, costas e a ficha do personal em cada avaliação, na mesma pasta privada `laudos` (`<id do usuário>/academia/<avaliação>/`), reduzidas no aparelho para no máximo 1600 px. Comparação lado a lado entre duas avaliações (Antes e Depois, com % de gordura e peso). As fotos são baixadas pelo app e mostradas como imagem local (blob), sem link público.
+- Evolução e Relatório (versão 6): gráfico de linha na aba Academia (% de gordura, soma das dobras, massa magra, peso e cintura do personal e no umbigo, em séries separadas), sem faixas de referência; a seção 4 do Relatório e do PDF traz o resumo da última avaliação e o histórico de todas.
 - Sem IA nesta versão. Os valores dos exames são analisados fora do app, no Projeto "Saúde em dia" do Claude, que entrega um arquivo .json; o app importa esse arquivo (Ajustes > Importar dados) e mostra o relatório. IMC e remédios do relatório vêm ao vivo das tabelas.
 
 ## Backup automático (versão 2, Entrega 2)
