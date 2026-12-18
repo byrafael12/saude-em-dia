@@ -130,6 +130,21 @@ h2 { font-size: 1.15rem; margin-top: 24px; }
 .lista-simples li { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-top: 1px solid var(--borda); }
 .lista-simples a.atual { font-weight: 600; }
 .linha-imc a { white-space: nowrap; }
+/* Fotos da Academia (versão 5) */
+.fotos-grade { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.foto-slot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; background: var(--destaque-suave); color: var(--destaque); text-decoration: none; font-size: 0.8rem; position: relative; cursor: pointer; }
+.foto-slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.foto-slot img + span { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45); color: #fff; text-align: center; padding: 2px 0; }
+.foto-slot.vazio { border: 1px dashed var(--destaque); background: var(--superficie); }
+.foto-slot .mais { font-size: 1.5rem; line-height: 1; }
+.foto-grande img { width: 100%; height: auto; border-radius: 12px; display: block; }
+.segmentos { display: flex; gap: 6px; margin: 4px 0 12px; flex-wrap: wrap; }
+.comparar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.comparar-coluna { margin: 0; }
+.comparar-coluna img { width: 100%; height: auto; border-radius: 10px; display: block; }
+.comparar-coluna figcaption { font-size: 0.85rem; color: var(--texto-suave); margin-top: 6px; }
+.foto-vazia { aspect-ratio: 3 / 4; border-radius: 10px; border: 1px dashed var(--borda); display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px; color: var(--texto-suave); font-size: 0.85rem; }
+.suave.pequeno { font-size: 0.75rem; }
 .linha-imc { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--borda); padding-top: 10px; margin-top: 16px; color: var(--texto-suave); font-size: 0.9rem; }
 .lista { display: flex; flex-direction: column; gap: 8px; }
 .item {

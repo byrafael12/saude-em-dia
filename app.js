@@ -1,9 +1,9 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 4: aba Academia)
+   Saúde em dia · app.js (versão 5: fotos na aba Academia)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
-   altura e cintura); avaliações do personal (circunferências, dobras e
-   % de gordura); remédios e suplementos; compartilhar no WhatsApp;
+   altura e cintura); avaliações do personal (circunferências, dobras,
+   % de gordura e fotos); remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -27,7 +27,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '4';  // Aba Academia (17/12/2026)
+const VERSAO = '5';  // Fotos na aba Academia (17/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -50,7 +50,7 @@ const sb = configurado ? window.supabase.createClient(SUPABASE_URL, SUPABASE_CHA
 
 const estado = {
   usuario: null,
-  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, relatorio, salva_em }
+  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, relatorio, salva_em }
   semConexao: false,    // true = mostrando a cópia do aparelho
   semSessao: false,     // true = sessão vencida; mostra a cópia e pede login
   rascunho: null        // exame em montagem { paginas: [{ blob, url, w, h }], arquivos: [File] }
@@ -197,17 +197,18 @@ async function lerUltimoRelatorio() {
 }
 
 async function atualizarDados() {
-  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes] = await Promise.all([
+  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes, fotos_academia] = await Promise.all([
     lerTabela('exames', 'data'),
     lerTabela('exame_arquivos', 'ordem', true),
     lerTabela('medidas', 'data'),
     lerTabela('remedios', 'ordem', true),
     lerUltimoRelatorio(),
-    lerTabelaOpcional('avaliacoes', 'data')
+    lerTabelaOpcional('avaliacoes', 'data'),
+    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true)
   ]);
   // Mesmo dia: a gravada por último vem primeiro (o banco não garante a ordem dos empates).
   avaliacoes.sort((x, y) => String(y.data).localeCompare(String(x.data)) || String(y.criado_em || '').localeCompare(String(x.criado_em || '')));
-  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
+  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
   estado.semConexao = false;
   await gravarLocal('colecao', { ...estado.dados, usuario_id: estado.usuario.id, email: estado.usuario.email });
   mostrarFaixa();
@@ -467,11 +468,11 @@ async function carregarImagem(arquivo) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-/** Reduz a foto para no máximo 2000 px e devolve um JPEG. */
-async function paginaDaFoto(arquivo) {
+/** Reduz a foto (padrão: no máximo 2000 px; fotos da Academia: 1600 px) e devolve um JPEG. */
+async function paginaDaFoto(arquivo, ladoMax = LADO_MAX_PAGINA) {
   const img = await carregarImagem(arquivo);
   const w0 = img.width, h0 = img.height;
-  const escala = Math.min(1, LADO_MAX_PAGINA / Math.max(w0, h0));
+  const escala = Math.min(1, ladoMax / Math.max(w0, h0));
   const w = Math.round(w0 * escala), h = Math.round(h0 * escala);
   const tela = document.createElement('canvas');
   tela.width = w; tela.height = h;
@@ -994,7 +995,7 @@ function telaAcademia(idVer = null) {
     av ? null : el('section', { class: 'cartao' },
       el('h2', { text: 'Nenhuma avaliação ainda' }),
       el('p', { class: 'suave', text: 'Registre a avaliação do personal: peso, circunferências e as 7 dobras cutâneas. O app calcula o % de gordura e as massas gorda e magra.' })),
-    cartaoResultado, cartaoCirc, cartaoDobras, cartaoHistorico,
+    cartaoResultado, av ? cartaoFotos(av) : null, cartaoCirc, cartaoDobras, cartaoHistorico,
     el('a', { class: 'botao principal largo', href: '#/academia/nova' }, '+ Nova avaliação'),
     el('p', { class: 'linha-imc' },
       el('span', { text: m ? `IMC ${numeroBr(m.imc, 1)} · ${dataBr(m.data)} · cintura no umbigo ` +
@@ -1073,13 +1074,16 @@ function telaFormularioAvaliacao(idEditar = null) {
         el('div', { class: 'campo' }, el('label', { for: 'a-cintura-umbigo', text: 'Cintura no umbigo (cm)' }), campoCinturaUmbigo, el('small', { text: 'Mantém a relação cintura/altura do Relatório' })),
         el('div', { class: 'campo' }, el('label', { for: 'a-altura', text: 'Altura (m)' }), campoAltura))),
     el('div', { class: 'campo' }, el('label', { for: 'a-obs', text: 'Observações' }), campoObs),
+    existente ? null : el('p', { class: 'suave', text: 'As fotos (frente, lado, costas e ficha) entram depois de salvar, na tela da avaliação.' }),
     el('div', { class: 'acoes' }, botao,
       existente ? el('button', { class: 'botao perigo', type: 'button', onclick: excluir }, 'Excluir') : null,
       el('a', { class: 'botao', href: existente ? `#/academia/ver/${existente.id}` : '#/academia' }, 'Cancelar')));
 
   async function excluir() {
-    if (!confirm(`Excluir a avaliação de ${dataBr(existente.data)}? A medição de IMC do mesmo dia, se houver, continua.`)) return;
+    const fotos = fotosDe(existente.id);
+    if (!confirm(`Excluir a avaliação de ${dataBr(existente.data)}${fotos.length ? ` e as ${fotos.length} foto(s) dela` : ''}? A medição de IMC do mesmo dia, se houver, continua.`)) return;
     try {
+      await apagarFotos(fotos);   // primeiro os arquivos; as linhas saem junto com a avaliação
       const { error } = await sb.from('avaliacoes').delete().eq('id', existente.id);
       if (error) throw error;
       await recarregar();
@@ -1124,6 +1128,167 @@ function telaFormularioAvaliacao(idEditar = null) {
 
   mostrar(voltar(existente ? `#/academia/ver/${existente.id}` : '#/academia', '← Cancelar'),
     el('h1', { text: existente ? 'Corrigir avaliação' : 'Nova avaliação' }), form);
+}
+
+// ---------------------------------------------------------------------
+// Academia: fotos (versão 5, entrega 2, 17/12/2026)
+// Até 4 fotos por avaliação: frente, lado, costas e a ficha do personal.
+// Ficam na pasta privada "laudos", em <uid>/academia/<avaliação>/<foto>.jpg
+// (mesmas regras de acesso dos laudos). São reduzidas no aparelho para
+// no máximo 1600 px antes do envio (cerca de 200 a 400 KB cada).
+// Para exibir, o app baixa a foto pela conexão já autorizada e mostra a
+// cópia local (blob:), sem abrir exceção na política de segurança.
+// ---------------------------------------------------------------------
+const POSICOES_FOTO = [['frente', 'Frente'], ['lado', 'Lado'], ['costas', 'Costas'], ['ficha', 'Ficha']];
+const POSICOES_CORPO = POSICOES_FOTO.slice(0, 3);
+const LADO_MAX_FOTO = 1600;
+const TIPOS_FOTO = ['image/jpeg', 'image/png', 'image/webp'];
+
+const fotosAcademia = () => estado.dados?.fotos_academia || [];
+const fotosDe = (avaliacaoId) => fotosAcademia().filter(f => f.avaliacao_id === avaliacaoId);
+const rotuloPosicao = (p) => (POSICOES_FOTO.find(([k]) => k === p) || [p, p])[1];
+
+/** Cópias locais das fotos já baixadas nesta sessão (caminho + tamanho -> blob:). */
+const cacheFotos = new Map();
+function urlFoto(f) {
+  const chave = f.caminho + '|' + f.bytes;
+  if (!cacheFotos.has(chave)) {
+    cacheFotos.set(chave, (async () => {
+      const { data, error } = await sb.storage.from(PASTA_LAUDOS).download(f.caminho);
+      if (error) throw error;
+      return URL.createObjectURL(data);
+    })().catch(e => { cacheFotos.delete(chave); throw e; }));
+  }
+  return cacheFotos.get(chave);
+}
+function imagemFoto(f, alt) {
+  const img = el('img', { class: 'foto', alt });
+  if (estado.semConexao) return el('span', { class: 'suave pequeno', text: 'Sem internet' });
+  urlFoto(f).then(u => { img.src = u; }).catch(() => img.replaceWith(el('span', { class: 'suave pequeno', text: 'Não carregou' })));
+  return img;
+}
+const nomeFoto = (av, posicao) => `${av.data}_Academia ${rotuloPosicao(posicao).toLowerCase()}.jpg`;
+
+/** Reduz, envia e registra a foto. Se já houver foto nessa posição, substitui. */
+async function enviarFoto(av, posicao, arquivo, avisar) {
+  if (precisaInternet()) return;
+  if (!arquivo) return;
+  if (arquivo.type && !arquivo.type.startsWith('image/')) return alert('Escolha uma foto (JPG, PNG, HEIC ou WEBP).');
+  try {
+    avisar?.('Preparando a foto…');
+    let lida;
+    try { lida = await paginaDaFoto(arquivo, LADO_MAX_FOTO); }
+    catch { avisar?.(''); return alert('Não consegui abrir esta foto neste aparelho. Foto HEIC do iPhone: envie pelo próprio iPhone (ele converte sozinho) ou salve como JPG antes.'); }
+    const { blob, url } = lida;
+    URL.revokeObjectURL(url);
+    const ja = fotosDe(av.id).find(f => f.posicao === posicao);
+    avisar?.('Enviando…');
+    if (ja) {
+      const { error } = await sb.storage.from(PASTA_LAUDOS).upload(ja.caminho, blob, { contentType: 'image/jpeg', upsert: true });
+      if (error) throw error;
+      for (const k of [...cacheFotos.keys()]) if (k.startsWith(ja.caminho + '|')) cacheFotos.delete(k);
+      const { error: e2 } = await sb.from('avaliacao_fotos').update({ bytes: blob.size, tipo: 'image/jpeg', nome: nomeFoto(av, posicao) }).eq('id', ja.id);
+      if (e2) throw e2;
+    } else {
+      const id = crypto.randomUUID();
+      const caminho = `${estado.usuario.id}/academia/${av.id}/${id}.jpg`;
+      const { error } = await sb.storage.from(PASTA_LAUDOS).upload(caminho, blob, { contentType: 'image/jpeg', upsert: false });
+      if (error) throw error;
+      const { error: e2 } = await sb.from('avaliacao_fotos').insert({ id, avaliacao_id: av.id, posicao, caminho, nome: nomeFoto(av, posicao), tipo: 'image/jpeg', bytes: blob.size });
+      if (e2) { await sb.storage.from(PASTA_LAUDOS).remove([caminho]); throw e2; } // não deixa arquivo solto
+    }
+    await recarregar();
+    avisar?.('');
+    rotear();
+  } catch (e) { avisar?.(''); alert(erroAmigavel(e)); }
+}
+
+async function apagarFotos(lista) {
+  const caminhos = lista.map(f => f.caminho).filter(Boolean);
+  if (!caminhos.length) return;
+  const { error } = await sb.storage.from(PASTA_LAUDOS).remove(caminhos);
+  if (error) throw error;
+}
+
+function cartaoFotos(av) {
+  const fotos = fotosDe(av.id);
+  const status = el('p', { class: 'suave', role: 'status' });
+  const avisar = (t) => { status.textContent = t; };
+  const comFotos = avaliacoesDe().filter(a => fotosDe(a.id).some(f => f.posicao !== 'ficha'));
+  return el('section', { class: 'cartao' },
+    el('h2', { text: 'Fotos' }),
+    el('div', { class: 'fotos-grade' }, POSICOES_FOTO.map(([pos, rot]) => {
+      const f = fotos.find(x => x.posicao === pos);
+      if (f) return el('a', { class: 'foto-slot', href: `#/academia/foto/${f.id}` }, imagemFoto(f, `${rot}, ${dataBr(av.data)}`), el('span', { text: rot }));
+      const entrada = el('input', { id: `foto-${pos}`, type: 'file', accept: 'image/*', class: 'arquivo-oculto',
+        onchange: (ev) => { const a = ev.target.files[0]; ev.target.value = ''; enviarFoto(av, pos, a, avisar); } });
+      return el('label', { class: 'foto-slot vazio' + (pos === 'ficha' ? ' ficha' : ''), for: `foto-${pos}` },
+        el('span', { class: 'mais', 'aria-hidden': 'true', text: pos === 'ficha' ? '📄' : '+' }), el('span', { text: rot }), entrada);
+    })),
+    status,
+    comFotos.length >= 2 ? el('a', { href: '#/academia/comparar' }, '⇆ Comparar fotos entre avaliações')
+      : el('p', { class: 'suave sem-margem', text: 'Toque num quadro para tirar ou escolher a foto. Dica: mesma posição, luz e distância a cada avaliação.' }));
+}
+
+function telaFoto(id) {
+  const f = fotosAcademia().find(x => x.id === id);
+  const av = f && avaliacoesDe().find(a => a.id === f.avaliacao_id);
+  if (!f || !av) return mostrar(voltar('#/academia'), el('p', { class: 'aviso', text: 'Foto não encontrada.' }));
+  const status = el('p', { class: 'suave', role: 'status' });
+  const entrada = el('input', { id: 'foto-trocar', type: 'file', accept: 'image/*', class: 'arquivo-oculto',
+    onchange: (ev) => { const a = ev.target.files[0]; ev.target.value = ''; enviarFoto(av, f.posicao, a, (t) => { status.textContent = t; }); } });
+  async function apagar() {
+    if (precisaInternet()) return;
+    if (!confirm(`Apagar a foto (${rotuloPosicao(f.posicao).toLowerCase()}) da avaliação de ${dataBr(av.data)}?`)) return;
+    try {
+      await apagarFotos([f]);
+      const { error } = await sb.from('avaliacao_fotos').delete().eq('id', f.id);
+      if (error) throw error;
+      await recarregar();
+      location.hash = `#/academia/ver/${av.id}`;
+    } catch (e) { alert(erroAmigavel(e)); }
+  }
+  mostrar(voltar(`#/academia/ver/${av.id}`),
+    el('h1', { text: `${rotuloPosicao(f.posicao)} · ${dataBr(av.data)}` }),
+    el('div', { class: 'foto-grande' }, imagemFoto(f, `${rotuloPosicao(f.posicao)}, ${dataBr(av.data)}`)),
+    status,
+    el('div', { class: 'acoes' },
+      el('label', { class: 'botao', for: 'foto-trocar' }, '📷 Trocar foto'), entrada,
+      el('button', { class: 'botao perigo', type: 'button', onclick: apagar }, 'Apagar foto')),
+    el('p', { class: 'suave', text: `${f.nome} · ${tamanhoTexto(Number(f.bytes))}. Fica só na sua conta e no backup do seu Drive.` }));
+}
+
+function telaComparar(idA, idB, posicao) {
+  const lista = avaliacoesDe();
+  const comFotos = lista.filter(a => fotosDe(a.id).some(f => f.posicao !== 'ficha'));
+  if (comFotos.length < 2) {
+    return mostrar(voltar('#/academia'), el('h1', { text: 'Comparar fotos' }),
+      el('p', { class: 'aviso', text: 'Para comparar, é preciso ter fotos em pelo menos 2 avaliações.' }));
+  }
+  const b = comFotos.find(a => a.id === idB) || comFotos[0];
+  const a = comFotos.find(x => x.id === idA && x.id !== b.id) || comFotos.find(x => x.id !== b.id && x.data <= b.data) || comFotos.find(x => x.id !== b.id);
+  const pos = POSICOES_CORPO.some(([k]) => k === posicao) ? posicao : 'frente';
+  const ir = (na, nb, np) => { location.hash = `#/academia/comparar/${na}/${nb}/${np}`; };
+  const seletor = (id, atual, outro, aoMudar) => el('select', { id, onchange: (ev) => aoMudar(ev.target.value) },
+    comFotos.filter(x => x.id !== outro.id).map(x => { const o = el('option', { value: x.id, text: dataBr(x.data) }); if (x.id === atual.id) o.selected = true; return o; }));
+  const coluna = (av, rotulo) => {
+    const f = fotosDe(av.id).find(x => x.posicao === pos);
+    const r = composicao(av);
+    return el('figure', { class: 'comparar-coluna' },
+      f ? imagemFoto(f, `${rotuloPosicao(pos)}, ${dataBr(av.data)}`) : el('div', { class: 'foto-vazia', text: `Sem foto (${rotuloPosicao(pos).toLowerCase()})` }),
+      el('figcaption', {}, el('strong', { text: `${rotulo}: ${dataBr(av.data)}` }), el('br'),
+        [r.gordura != null ? numeroCurto(r.gordura) + '% de gordura' : null, numeroCurto(av.peso_kg) + ' kg'].filter(Boolean).join(' · ')));
+  };
+  const [antes, depois] = a.data <= b.data ? [a, b] : [b, a];
+  mostrar(voltar('#/academia'),
+    el('h1', { text: 'Comparar fotos' }),
+    el('div', { class: 'linha-campos' },
+      el('div', { class: 'campo' }, el('label', { for: 'cmp-a', text: 'Avaliação' }), seletor('cmp-a', a, b, (v) => ir(v, b.id, pos))),
+      el('div', { class: 'campo' }, el('label', { for: 'cmp-b', text: 'Comparar com' }), seletor('cmp-b', b, a, (v) => ir(a.id, v, pos)))),
+    el('div', { class: 'segmentos', role: 'group', 'aria-label': 'Posição da foto' },
+      POSICOES_CORPO.map(([k, rot]) => el('a', { class: 'botao pequeno' + (k === pos ? ' principal' : ''), href: `#/academia/comparar/${a.id}/${b.id}/${k}`, 'aria-current': k === pos ? 'true' : null }, rot))),
+    el('div', { class: 'comparar' }, coluna(antes, 'Antes'), coluna(depois, 'Depois')),
+    el('p', { class: 'suave', text: 'Luz, distância e postura diferentes mudam muito a foto. Para comparar de verdade, use também as medidas e as dobras.' }));
 }
 
 // ---------------------------------------------------------------------
@@ -1371,30 +1536,37 @@ const COLUNAS_RESTAURO = {
   medidas: ['id', 'data', 'peso_kg', 'altura_m', 'cintura_cm', 'observacoes', 'criado_em'],
   remedios: ['id', ...CAMPOS_REMEDIO, 'criado_em', 'atualizado_em'],
   relatorios: ['id', 'atualizado_em', 'conteudo', 'criado_em'],
-  avaliacoes: ['id', 'data', 'avaliador', 'idade_anos', 'peso_kg', 'circunferencias', 'dobras', 'observacoes', 'criado_em', 'atualizado_em']
+  avaliacoes: ['id', 'data', 'avaliador', 'idade_anos', 'peso_kg', 'circunferencias', 'dobras', 'observacoes', 'criado_em', 'atualizado_em'],
+  avaliacao_fotos: ['id', 'avaliacao_id', 'posicao', 'nome', 'tipo', 'bytes', 'criado_em']
 };
+/** Tabelas de arquivos: cada linha precisa do arquivo escolhido do Drive. */
+const PAI_ARQUIVO = { exame_arquivos: ['exame_id', 'exames'], avaliacao_fotos: ['avaliacao_id', 'avaliacoes'] };
 const TABELAS_RESTAURO = Object.keys(COLUNAS_RESTAURO);
-const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal' };
+const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal', avaliacao_fotos: 'Fotos da academia' };
 const ID_SEGURO = /^[0-9A-Za-z-]{1,64}$/;   // uuid; impede caminhos estranhos no Storage
 const SEM_DATAS = new Set(['criado_em', 'atualizado_em']);
 
 /** Lê todas as linhas atuais do servidor, no mesmo formato do backup do Drive. */
 async function lerTudo() {
-  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes] = await Promise.all([
+  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos] = await Promise.all([
     lerTabela('exames', 'data', true), lerTabela('exame_arquivos', 'ordem', true), lerTabela('medidas', 'data', true),
-    lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true), lerTabelaOpcional('avaliacoes', 'data', true)]);
-  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes };
+    lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true), lerTabelaOpcional('avaliacoes', 'data', true),
+    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true)]);
+  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos };
 }
 
 /** Confere e organiza o conteúdo do arquivo de backup. */
 function lerArquivoBackup(obj) {
   if (obj?.app !== 'saude-em-dia' || obj?.versao_backup !== 1) throw new Error('formato');
   const lista = (k) => (Array.isArray(obj[k]) ? obj[k] : []).filter(x => x && typeof x === 'object' && ID_SEGURO.test(String(x.id || '')));
-  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes') };
+  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes'), avaliacao_fotos: lista('avaliacao_fotos') };
   // Arquivo antigo do botão "Gerar backup agora" (só o relatório mais recente).
   if (!Array.isArray(obj.relatorios) && obj.relatorio && ID_SEGURO.test(String(obj.relatorio.id || ''))) b.relatorios = [obj.relatorio];
   const idsExames = new Set(b.exames.map(e => e.id));
   b.exame_arquivos = b.exame_arquivos.filter(a => idsExames.has(a.exame_id) && ID_SEGURO.test(String(a.exame_id)) && TIPOS_ACEITOS.includes(a.tipo) && Number(a.bytes) > 0);
+  const idsAval = new Set(b.avaliacoes.map(a => a.id));
+  b.avaliacao_fotos = b.avaliacao_fotos.filter(f => idsAval.has(f.avaliacao_id) && ID_SEGURO.test(String(f.avaliacao_id)) && TIPOS_FOTO.includes(f.tipo) &&
+    POSICOES_FOTO.some(([k]) => k === f.posicao) && Number(f.bytes) > 0 && String(f.nome || '').trim());
   if (!TABELAS_RESTAURO.some(t => b[t].length)) throw new Error('vazio');
   return b;
 }
@@ -1418,7 +1590,7 @@ const EQUIVALENTE = {
 /** O que vai acontecer em cada tabela. */
 function planejarRestauro(b, atual, modo) {
   const p = { inserir: {}, atualizar: {}, apagar: {}, iguais: {} };
-  const final = new Set(atual.exames.map(e => e.id));
+  const final = { exames: new Set(atual.exames.map(e => e.id)), avaliacoes: new Set(atual.avaliacoes.map(a => a.id)) };
   for (const t of TABELAS_RESTAURO) {
     const porId = new Map(atual[t].map(x => [x.id, x]));
     const equivalentes = EQUIVALENTE[t] ? new Set(atual[t].map(EQUIVALENTE[t])) : new Set();
@@ -1427,13 +1599,13 @@ function planejarRestauro(b, atual, modo) {
       const ja = porId.get(r.id);
       if (ja) {
         if (modo === 'substituir' && !conteudoIgual(t, r, ja)) p.atualizar[t].push(r); else p.iguais[t]++;
-      } else if (t === 'exame_arquivos' && !final.has(r.exame_id)) {
-        p.iguais[t]++;   // o exame dele já existe no app com outro código: fica como está
+      } else if (PAI_ARQUIVO[t] && !final[PAI_ARQUIVO[t][1]].has(r[PAI_ARQUIVO[t][0]])) {
+        p.iguais[t]++;   // o exame (ou a avaliação) dele já existe no app com outro código: fica como está
       } else if (modo === 'completar' && EQUIVALENTE[t] && equivalentes.has(EQUIVALENTE[t](r))) {
         p.iguais[t]++;
       } else {
         p.inserir[t].push(r);
-        if (t === 'exames') final.add(r.id);
+        if (final[t]) final[t].add(r.id);
       }
     }
     const noBackup = new Set(b[t].map(x => x.id));
@@ -1443,6 +1615,10 @@ function planejarRestauro(b, atual, modo) {
   const exApagados = new Set(p.apagar.exames.map(e => e.id));
   p.laudosDeExamesApagados = atual.exame_arquivos.filter(a => exApagados.has(a.exame_id));
   p.apagar.exame_arquivos = p.apagar.exame_arquivos.filter(a => !exApagados.has(a.exame_id));
+  // Fotos de avaliações que serão apagadas saem junto com a avaliação.
+  const avApagadas = new Set(p.apagar.avaliacoes.map(a => a.id));
+  p.fotosDeAvaliacoesApagadas = atual.avaliacao_fotos.filter(f => avApagadas.has(f.avaliacao_id));
+  p.apagar.avaliacao_fotos = p.apagar.avaliacao_fotos.filter(f => !avApagadas.has(f.avaliacao_id));
   return p;
 }
 
@@ -1476,6 +1652,7 @@ async function atualizarLinhas(tabela, linhas) {
   for (const r of linhas) {
     const { id, criado_em, ...campos } = linhaRestauro(tabela, r);
     if (tabela === 'exame_arquivos') { delete campos.exame_id; delete campos.tipo; delete campos.bytes; }
+    if (tabela === 'avaliacao_fotos') { delete campos.avaliacao_id; delete campos.tipo; delete campos.bytes; }
     const { error } = await sb.from(tabela).update(campos).eq('id', id);
     if (error) throw error;
   }
@@ -1507,6 +1684,18 @@ async function restaurarLaudo(a, arquivo) {
   }
 }
 
+/** Envia 1 foto da academia do backup com o MESMO código e registra no banco. */
+async function restaurarFoto(f, arquivo) {
+  const caminho = `${estado.usuario.id}/academia/${f.avaliacao_id}/${f.id}.${extensaoDoTipo(f.tipo)}`;
+  const { error } = await sb.storage.from(PASTA_LAUDOS).upload(caminho, arquivo, { contentType: f.tipo, upsert: true });
+  if (error) throw error;
+  const { error: e2 } = await sb.from('avaliacao_fotos').insert({ ...linhaRestauro('avaliacao_fotos', f), bytes: arquivo.size, caminho, dono_id: estado.usuario.id });
+  if (e2) {
+    await sb.storage.from(PASTA_LAUDOS).remove([caminho]);
+    throw e2;
+  }
+}
+
 /** Executa o plano. Primeiro grava, por último apaga (se parar no meio, nada some). */
 async function executarRestauro(plano, mapaLaudos, avisar) {
   const feito = { inseridos: 0, atualizados: 0, apagados: 0, laudos: 0, faltaram: [] };
@@ -1523,6 +1712,15 @@ async function executarRestauro(plano, mapaLaudos, avisar) {
     feito.laudos++;
   }
   if (plano.atualizar.exame_arquivos.length) { await atualizarLinhas('exame_arquivos', plano.atualizar.exame_arquivos); feito.atualizados += plano.atualizar.exame_arquivos.length; }
+  const fotos = plano.inserir.avaliacao_fotos;
+  for (let i = 0; i < fotos.length; i++) {
+    const f = fotos[i], arquivo = mapaLaudos.get(f.id);
+    if (!arquivo) { feito.faltaram.push(f.nome); continue; }
+    avisar(`Fotos da academia: enviando ${i + 1} de ${fotos.length} (${f.nome})…`);
+    await restaurarFoto(f, arquivo);
+    feito.laudos++;
+  }
+  if (plano.atualizar.avaliacao_fotos.length) { await atualizarLinhas('avaliacao_fotos', plano.atualizar.avaliacao_fotos); feito.atualizados += plano.atualizar.avaliacao_fotos.length; }
   // Apagar (só no modo substituir): laudos soltos, exames (com os laudos), demais tabelas.
   if (plano.apagar.exame_arquivos.length) {
     avisar('Apagando laudos que não estão no backup…');
@@ -1536,6 +1734,13 @@ async function executarRestauro(plano, mapaLaudos, avisar) {
     await apagarLinhas('exames', plano.apagar.exames);
     feito.apagados += plano.apagar.exames.length;
   }
+  if (plano.apagar.avaliacao_fotos.length) {
+    avisar('Apagando fotos que não estão no backup…');
+    await apagarArquivosStorage(plano.apagar.avaliacao_fotos);
+    await apagarLinhas('avaliacao_fotos', plano.apagar.avaliacao_fotos);
+    feito.apagados += plano.apagar.avaliacao_fotos.length;
+  }
+  if (plano.apagar.avaliacoes.length) await apagarArquivosStorage(plano.fotosDeAvaliacoesApagadas);
   for (const t of ['medidas', 'remedios', 'relatorios', 'avaliacoes']) {
     if (plano.apagar[t].length) { await apagarLinhas(t, plano.apagar[t]); feito.apagados += plano.apagar[t].length; }
   }
@@ -1550,7 +1755,8 @@ const rotuloExame = (e) => `${dataBr(e.data)}: ${e.descricao}`;
 const ROTULO = {
   exames: rotuloExame, exame_arquivos: (a) => a.nome, medidas: (m) => `medição de ${dataBr(m.data)}`,
   remedios: (r) => r.nome, relatorios: (r) => `relatório de ${dataBr(r.atualizado_em)}`,
-  avaliacoes: (a) => `avaliação de ${dataBr(a.data)}`
+  avaliacoes: (a) => `avaliação de ${dataBr(a.data)}`,
+  avaliacao_fotos: (f) => f.nome
 };
 
 function telaRestaurar() {
@@ -1589,7 +1795,7 @@ function telaRestaurar() {
     } catch (e) { situacao.className = 'erro'; situacao.textContent = erroAmigavel(e); return; }
     const b = r.backup;
     situacao.textContent = `Backup de ${b.gerado_em ? new Date(b.gerado_em).toLocaleString('pt-BR') : 'data desconhecida'}: ` +
-      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios, ${b.avaliacoes.length} avaliações.`;
+      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios, ${b.avaliacoes.length} avaliações, ${b.avaliacao_fotos.length} fotos da academia.`;
     cartaoLaudos.hidden = false; cartaoModo.hidden = false; cartaoFim.hidden = true;
     desenhar();
   }
@@ -1597,37 +1803,38 @@ function telaRestaurar() {
   function desenhar() {
     if (!r.backup || !r.atual) return;
     const plano = planejarRestauro(r.backup, r.atual, r.modo);
-    const precisam = plano.inserir.exame_arquivos;
+    const precisam = [...plano.inserir.exame_arquivos, ...plano.inserir.avaliacao_fotos];
     const mapa = casarLaudos(precisam, r.arquivos);
     const faltam = precisam.filter(a => !mapa.has(a.id));
 
     // Cartão 2: laudos
     trocarFilhos(cartaoLaudos, 
-      el('h2', { text: '2. Laudos' }),
+      el('h2', { text: '2. Laudos e fotos' }),
       precisam.length
-        ? el('p', { text: `${precisam.length} laudo(s) do backup não estão no app. Escolha os arquivos da subpasta "laudos" do Drive (pode selecionar todos; o app usa só os que precisa, pelo nome e tamanho).` })
-        : el('p', { class: 'suave', text: 'Todos os laudos do backup já estão no app. Não precisa escolher arquivos.' }),
+        ? el('p', { text: `${precisam.length} arquivo(s) do backup não estão no app. Escolha os arquivos das subpastas "laudos" e "academia" do Drive (pode selecionar todos; o app usa só os que precisa, pelo nome e tamanho).` })
+        : el('p', { class: 'suave', text: 'Todos os laudos e fotos do backup já estão no app. Não precisa escolher arquivos.' }),
       precisam.length ? el('label', { class: 'botao', for: 'rest-laudos' }, '📄 Escolher laudos') : null,
       precisam.length ? el('p', {}, selo(faltam.length ? 'warn' : 'ok', `Encontrados ${mapa.size} de ${precisam.length}`), faltam.length ? ` Faltam ${faltam.length}:` : '') : null,
       faltam.length ? el('ul', { class: 'suave' }, faltam.slice(0, 30).map(a => el('li', { text: `${a.nome} (${tamanhoTexto(Number(a.bytes))})` })), faltam.length > 30 ? el('li', { text: `e mais ${faltam.length - 30}` }) : null) : null,
-      faltam.length ? el('p', { class: 'suave', text: 'Sem o arquivo, o exame volta sem o laudo. Dá para rodar a restauração de novo depois, só com os laudos que faltaram.' }) : null,
+      faltam.length ? el('p', { class: 'suave', text: 'Sem o arquivo, o exame volta sem o laudo (e a avaliação, sem a foto). Dá para rodar a restauração de novo depois, só com os arquivos que faltaram.' }) : null,
       el('input', { id: 'rest-laudos', type: 'file', multiple: true, class: 'arquivo-oculto', accept: 'application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp',
         onchange: (ev) => { r.arquivos = [...ev.target.files].filter(f => f.size <= LIMITE_ARQUIVO); ev.target.value = ''; desenhar(); } }));
 
     // Cartão 3: modo e resumo
     const linhas = TABELAS_RESTAURO.map(t => {
       const partes = [];
-      const novos = t === 'exame_arquivos' ? mapa.size : plano.inserir[t].length;
+      const novos = PAI_ARQUIVO[t] ? plano.inserir[t].filter(x => mapa.has(x.id)).length : plano.inserir[t].length;
       if (novos) partes.push(`${novos} a restaurar`);
-      if (t === 'exame_arquivos' && faltam.length) partes.push(`${faltam.length} sem arquivo`);
+      const semArquivo = PAI_ARQUIVO[t] ? plano.inserir[t].filter(x => !mapa.has(x.id)).length : 0;
+      if (semArquivo) partes.push(`${semArquivo} sem arquivo`);
       if (plano.atualizar[t].length) partes.push(`${plano.atualizar[t].length} a atualizar`);
       if (plano.iguais[t]) partes.push(`${plano.iguais[t]} já no app`);
-      const apagar = plano.apagar[t].length + (t === 'exame_arquivos' ? plano.laudosDeExamesApagados.length : 0);
+      const apagar = plano.apagar[t].length + (t === 'exame_arquivos' ? plano.laudosDeExamesApagados.length : t === 'avaliacao_fotos' ? plano.fotosDeAvaliacoesApagadas.length : 0);
       if (apagar) partes.push(`${apagar} a APAGAR`);
       return el('li', { text: `${NOMES_TABELA[t]}: ${partes.join(', ') || 'nada'}` });
     });
-    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
-    const nada = TABELAS_RESTAURO.every(t => !plano.atualizar[t].length && !plano.apagar[t].length && (t === 'exame_arquivos' ? !mapa.size : !plano.inserir[t].length));
+    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'avaliacao_fotos'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
+    const nada = TABELAS_RESTAURO.every(t => !plano.atualizar[t].length && !plano.apagar[t].length && (PAI_ARQUIVO[t] ? !plano.inserir[t].some(x => mapa.has(x.id)) : !plano.inserir[t].length));
     trocarFilhos(resumo, 
       el('ul', {}, linhas),
       apagarTudo.length ? el('div', { class: 'faixa' },
@@ -1672,7 +1879,7 @@ function telaRestaurar() {
       el('h2', { text: erro ? 'Restauração interrompida' : 'Restauração concluída' }),
       erro ? el('p', { class: 'erro', text: erroAmigavel(erro) }) : null,
       erro ? el('p', { text: 'O que já foi gravado ficou no app. Toque em "Restaurar agora" de novo: ele continua do ponto em que parou.' }) : null,
-      feito ? el('p', { text: `Gravados: ${feito.inseridos} registro(s) e ${feito.laudos} laudo(s). Atualizados: ${feito.atualizados}. Apagados: ${feito.apagados}.` }) : null,
+      feito ? el('p', { text: `Gravados: ${feito.inseridos} registro(s) e ${feito.laudos} arquivo(s) (laudos e fotos). Atualizados: ${feito.atualizados}. Apagados: ${feito.apagados}.` }) : null,
       feito?.faltaram.length ? el('p', { class: 'suave', text: `Voltaram sem laudo (${feito.faltaram.length}): ${feito.faltaram.join('; ')}. Escolha esses arquivos e restaure de novo no modo "Completar".` }) : null,
       el('p', { class: 'suave', text: 'A lista "Remédios e suplementos.md" do notebook se atualiza sozinha em até 15 minutos.' }),
       el('a', { class: 'botao', href: '#/exames' }, 'Ver exames'));
@@ -2297,7 +2504,7 @@ function telaAjustes() {
     const d = estado.dados;
     const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(),
       exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios,
-      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [] }, null, 2);
+      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [], avaliacao_fotos: d.fotos_academia || [] }, null, 2);
     await entregarArquivo(new Blob([conteudo], { type: 'application/json' }), `backup-saude-em-dia-${hojeIso()}.json`);
     ev.target.textContent = 'Backup gerado ✓';
   }
@@ -2321,7 +2528,7 @@ function telaAjustes() {
       el('input', { id: 'imp-arquivo', type: 'file', accept: 'application/json,.json', class: 'arquivo-oculto', onchange: (ev) => { importarDados(ev.target.files[0]); ev.target.value = ''; } })),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Cópia de segurança' }),
-      el('p', { class: 'suave', text: 'Automático: toda segunda e quinta, uma cópia dos dados e dos laudos vai para o Google Drive (Backups > Saúde em dia, laudos na subpasta "laudos"). "Gerar backup agora" cria na hora um arquivo JSON só com os dados (sem os laudos).' }),
+      el('p', { class: 'suave', text: 'Automático: toda segunda e quinta, uma cópia dos dados, dos laudos e das fotos da academia vai para o Google Drive (Backups > Saúde em dia; subpastas "laudos" e "academia"). "Gerar backup agora" cria na hora um arquivo JSON só com os dados (sem laudos e fotos).' }),
       el('div', { class: 'acoes' },
         el('button', { class: 'botao', type: 'button', onclick: exportar }, 'Gerar backup agora'),
         el('a', { class: 'botao', href: '#/restaurar' }, '♻️ Restaurar backup'))),
@@ -2343,7 +2550,7 @@ async function rotear() {
   if (!estado.dados) return mensagem('Carregando…');
   topo.hidden = false; rodape.hidden = false;
   const partes = (location.hash.replace(/^#/, '') || '/').split('/').filter(Boolean);
-  const [a, b, c] = partes;
+  const [a, b, c, d, e] = partes;
   // Sair de um exame em montagem descarta as páginas escaneadas.
   if (a !== 'exame-novo' && a !== 'exame-editar' && estado.rascunho?.paginas.length) {
     if (!confirm('Sair sem salvar? As páginas escaneadas serão descartadas.')) { history.back(); return; }
@@ -2361,6 +2568,8 @@ async function rotear() {
     if (a === 'academia' && b === 'nova') return telaFormularioAvaliacao();
     if (a === 'academia' && b === 'editar' && c) return telaFormularioAvaliacao(c);
     if (a === 'academia' && b === 'ver' && c) return telaAcademia(c);
+    if (a === 'academia' && b === 'foto' && c) return telaFoto(c);
+    if (a === 'academia' && b === 'comparar') return telaComparar(c, d, e);
     if (a === 'academia') return telaAcademia();
     if (a === 'remedios') return telaRemedios();
     if (a === 'relatorio') return telaRelatorio(b);

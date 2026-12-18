@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## Versão 5 (17/12/2026) · Fotos na aba Academia (entrega 2 de 3)
+
+- Cada avaliação ganha 4 fotos: frente, lado, costas e a ficha do personal. Tirar pela câmera ou escolher da galeria; trocar e apagar pela tela da foto.
+- Fotos reduzidas no aparelho (lado maior até 1600 px, JPG) e guardadas na pasta privada `laudos`, em `<id>/academia/<avaliação>/`. Nenhuma foto no GitHub.
+- "Comparar fotos entre avaliações": escolhe duas avaliações e a posição (frente, lado ou costas) e mostra Antes e Depois lado a lado, com % de gordura e peso.
+- Excluir uma avaliação apaga também as fotos dela (arquivo e registro).
+- `supabase/06-academia-fotos.sql`: tabela `avaliacao_fotos` com RLS; `backup_saude` e `backup_laudos` passam a incluir as fotos.
+- `backup-drive/Codigo.gs`: copia as fotos novas para a subpasta `academia` do backup no Drive; o resumo do e-mail traz avaliações e fotos.
+- "Gerar backup agora" e "Restaurar backup" incluem as fotos (o restauro procura os arquivos nas subpastas `laudos` e `academia`).
+- Se o script 06 ainda não tiver rodado, a aba Academia funciona sem a parte de fotos.
+
 ## Versão 4 (17/12/2026) · Aba Academia (entrega 1 de 3)
 
 - Nova aba **Academia** no lugar da aba IMC: avaliações do personal com data, avaliador, idade, peso, 8 circunferências (tórax, cintura, abdômen, quadril, braços e coxas) e as 7 dobras cutâneas com até 3 leituras por ponto.

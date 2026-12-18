@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · Backup automático no Google Drive (Apps Script, Entrega 2, revisão 02/12/2026)
+   Saúde em dia · Backup automático no Google Drive (Apps Script, Entrega 2, revisão 17/12/2026)
 
    O que faz, toda segunda e quinta entre 8h e 9h:
      1. Chama a função backup_saude do Supabase (só leitura). Conta
@@ -13,6 +13,9 @@
         pasta Exames (AAAA-MM-DD_Descrição.pdf); o caminho original fica
         na descrição do arquivo, para não baixar de novo. Laudos já
         copiados nunca são apagados daqui, mesmo se saírem do app.
+     4b. Copia para a subpasta "academia" as fotos novas da aba Academia
+        (revisão 17/12/2026), com o nome AAAA-MM-DD_Academia frente.jpg.
+        Mesma regra dos laudos: copia só as novas e nunca apaga.
      5. E-mail de OK só no primeiro backup de cada mês; falha sempre avisa
         (inclusive se o JSON foi salvo mas os laudos falharam).
      6. Se o Supabase falhar por um problema passageiro (ex.: erro 522),
@@ -42,6 +45,8 @@ const PASTA_LAUDOS = 'laudos';
 const LAUDOS_POR_PEDIDO = 5;                 // laudos podem ter até 20 MB
 const LAUDO_MAX_BYTES = 20 * 1024 * 1024;    // mesmo limite do app (script 01)
 const TIPOS_LAUDO = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+const PASTA_FOTOS = 'academia';
+const TIPOS_FOTO = ['image/jpeg', 'image/png', 'image/webp'];
 const TEMPO_MAX_LAUDOS_MS = 4 * 60 * 1000;   // Apps Script para em 6 min; o resto fica para a próxima
 
 function props_() {
@@ -111,20 +116,33 @@ function executarBackup_() {
     throw new Error('Tamanho do arquivo gravado não confere');
   }
   const removidos = aplicarRodizio_(pasta);
-  let laudos, erroLaudos = null;
-  try { laudos = copiarLaudosNovos_(c, r.dados, pasta); }
+  const inicio = Date.now();
+  let laudos, erroLaudos = null, fotos = null, erroFotos = null;
+  try { laudos = copiarLaudosNovos_(c, r.dados, pasta, inicio); }
   catch (e) { erroLaudos = e.message; }
+  // Fotos da academia (revisão 17/12/2026): só se o app já tiver a tabela.
+  if (Array.isArray(r.dados.avaliacao_fotos)) {
+    try { fotos = copiarFotosNovas_(c, r.dados, pasta, inicio); }
+    catch (e) { erroFotos = e.message; }
+  }
   const d = r.dados;
+  const linhaFotos = !Array.isArray(d.avaliacao_fotos) ? ''
+    : erroFotos ? '\nFOTOS DA ACADEMIA FALHARAM: ' + erroFotos
+    : '\nFotos da academia: ' + fotos.emUso + ' no app, ' + fotos.copiados + ' copiadas agora, ' + fotos.pendentes +
+      ' para a próxima rodada, ' + fotos.falhas.length + ' com falha' + (fotos.falhas.length ? ' (' + fotos.falhas.slice(0, 5).join('; ') + ')' : '') + '.';
+  const problemas = [erroLaudos || (laudos.falhas.length ? laudos.falhas.length + ' laudo(s) com falha' : null),
+    erroFotos || (fotos && fotos.falhas.length ? fotos.falhas.length + ' foto(s) com falha' : null)].filter(Boolean);
   return {
     nome: nome,
     resumo: nome + ': ' + d.exames.length + ' exames, ' + d.exame_arquivos.length + ' arquivos de laudo, ' +
       (d.medidas || []).length + ' medições, ' + (d.remedios || []).length + ' remédios/suplementos, ' +
-      (d.relatorios || []).length + ' relatórios, ' + tamanho + ' bytes. Backups antigos para a lixeira: ' + removidos + '.\n' +
+      (d.relatorios || []).length + ' relatórios, ' + (d.avaliacoes || []).length + ' avaliações da academia, ' +
+      tamanho + ' bytes. Backups antigos para a lixeira: ' + removidos + '.\n' +
       (erroLaudos ? 'LAUDOS FALHARAM: ' + erroLaudos
         : 'Laudos: ' + laudos.emUso + ' no app, ' + laudos.copiados + ' copiados agora, ' +
           laudos.pendentes + ' para a próxima rodada, ' + laudos.falhas.length + ' com falha' +
-          (laudos.falhas.length ? ' (' + laudos.falhas.slice(0, 5).join('; ') + ')' : '') + '.'),
-    erroLaudos: erroLaudos || (laudos.falhas.length ? laudos.falhas.length + ' laudo(s) com falha' : null),
+          (laudos.falhas.length ? ' (' + laudos.falhas.slice(0, 5).join('; ') + ')' : '') + '.') + linhaFotos,
+    erroLaudos: problemas.length ? problemas.join('; ') : null,
     pasta: pasta
   };
 }
@@ -175,11 +193,25 @@ function pedirLinks_(c, caminhos) {
   return dados && dados.links ? dados.links : {};
 }
 
+/** Fotos da aba Academia em uso: caminho -> nome legível. */
+function fotosEmUso_(dados) {
+  const m = {};
+  for (const f of dados.avaliacao_fotos || []) if (f && f.caminho) m[f.caminho] = f.nome || f.caminho.split('/').pop();
+  return m;
+}
+
 /** Copia para a subpasta "laudos" só os laudos que ainda não estão lá. */
-function copiarLaudosNovos_(c, dados, pasta) {
-  const inicio = Date.now();
-  const pastaLaudos = subpasta_(pasta, PASTA_LAUDOS);
-  const emUso = laudosEmUso_(dados);
+function copiarLaudosNovos_(c, dados, pasta, inicio) {
+  return copiarNovos_(c, laudosEmUso_(dados), subpasta_(pasta, PASTA_LAUDOS), TIPOS_LAUDO, inicio || Date.now());
+}
+
+/** Copia para a subpasta "academia" só as fotos que ainda não estão lá. */
+function copiarFotosNovas_(c, dados, pasta, inicio) {
+  return copiarNovos_(c, fotosEmUso_(dados), subpasta_(pasta, PASTA_FOTOS), TIPOS_FOTO, inicio || Date.now());
+}
+
+/** Copia para a pasta só os arquivos (caminho -> nome) que ainda não estão lá. */
+function copiarNovos_(c, emUso, pastaLaudos, tipos, inicio) {
   const caminhos = Object.keys(emUso).sort();
   const ja = laudosNoDrive_(pastaLaudos);
   const faltam = caminhos.filter(x => !ja[x]);
@@ -200,7 +232,7 @@ function copiarLaudosNovos_(c, dados, pasta) {
       const blob = resp.getBlob();
       const tipo = String(blob.getContentType() || '').split(';')[0].trim();
       const bytes = blob.getBytes().length;
-      if (TIPOS_LAUDO.indexOf(tipo) < 0) { falhas.push(nome + ': tipo ' + tipo); return; }
+      if (tipos.indexOf(tipo) < 0) { falhas.push(nome + ': tipo ' + tipo); return; }
       if (!bytes || bytes > LAUDO_MAX_BYTES) { falhas.push(nome + ': tamanho ' + bytes); return; }
       const arquivo = pastaLaudos.createFile(blob.setName(nome));
       arquivo.setDescription(caminho);

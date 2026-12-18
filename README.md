@@ -11,11 +11,12 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 - Cada tabela tem Row Level Security (RLS) forçada: cada pessoa logada só lê e grava as próprias linhas; sem login não há acesso.
 - `service-worker.js` e uma cópia dos dados no aparelho (IndexedDB) permitem ver tudo sem internet; gravar e abrir laudos pedem conexão.
 - Aba Academia (versão 4): avaliações do personal a cada 3 meses. O banco guarda só as leituras; o app calcula na hora a soma das 7 dobras, a densidade (Jackson e Pollock, 1978), o % de gordura (Siri), as massas gorda e magra e a variação para a avaliação anterior. Onde há mais de uma leitura no mesmo ponto, vale a média.
+- Fotos da Academia (versão 5): frente, lado, costas e a ficha do personal em cada avaliação, na mesma pasta privada `laudos` (`<id do usuário>/academia/<avaliação>/`), reduzidas no aparelho para no máximo 1600 px. Comparação lado a lado entre duas avaliações (Antes e Depois, com % de gordura e peso). As fotos são baixadas pelo app e mostradas como imagem local (blob), sem link público.
 - Sem IA nesta versão. Os valores dos exames são analisados fora do app, no Projeto "Saúde em dia" do Claude, que entrega um arquivo .json; o app importa esse arquivo (Ajustes > Importar dados) e mostra o relatório. IMC e remédios do relatório vêm ao vivo das tabelas.
 
 ## Backup automático (versão 2, Entrega 2)
 
-- `backup-drive/Codigo.gs`: Google Apps Script na conta Google do Rafael. Segunda e quinta grava `backup-saude-em-dia-AAAA-MM-DD.json` em Drive > Backups > Saúde em dia e copia os laudos novos para a subpasta `laudos`, com o nome legível. Rodízio de 8 recentes + 1º de cada mês (24 meses). E-mail só no 1º do mês ou em falha.
+- `backup-drive/Codigo.gs`: Google Apps Script na conta Google do Rafael. Segunda e quinta grava `backup-saude-em-dia-AAAA-MM-DD.json` em Drive > Backups > Saúde em dia e copia os laudos novos para a subpasta `laudos` e as fotos novas da Academia para a subpasta `academia` (desde 17/12/2026), com o nome legível. Rodízio de 8 recentes + 1º de cada mês (24 meses). E-mail só no 1º do mês ou em falha.
 - `supabase/functions/laudos-backup`: Edge Function (Verify JWT desligado de propósito) que confere a chave de backup no banco e entrega links de 5 minutos só para laudos cadastrados.
 - Restaurar (versão 3): Ajustes > Restaurar backup, com o JSON e os laudos do Drive. Modo Completar (não apaga nada) ou Substituir (com cópia obrigatória dos dados atuais).
 - Sem chave secreta no Apps Script: a chave de backup fica nas Propriedades do script; o banco guarda só o hash dela.
@@ -42,3 +43,4 @@ App pessoal de Rafael de Freitas para guardar laudos de exames (escaneados pela 
 4. `04-backup.sql`: funções `backup_saude` e `backup_laudos` (só leitura, com chave de backup) para o backup automático no Drive.
 3. `03-remedios-md.sql`: monta o texto de "Remédios e suplementos.md" no banco (botão "Baixar .md" do app e atualização automática do arquivo no notebook, por chave cujo hash fica no esquema `privado`).
 5. `05-academia.sql`: tabela `avaliacoes` (avaliações do personal: idade, peso, circunferências e dobras cutâneas com até 3 leituras), com RLS; inclui as avaliações no `backup_saude`.
+6. `06-academia-fotos.sql`: tabela `avaliacao_fotos` (uma foto por posição: frente, lado, costas, ficha), com RLS, ligada à avaliação do mesmo dono e apagada junto com ela; inclui as fotos no `backup_saude` e no `backup_laudos`.
