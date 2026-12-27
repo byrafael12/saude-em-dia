@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · corpo3d.js (versão 7: corpo 3D da avaliação do personal)
+   Saúde em dia · corpo3d.js (versão 8: corpo 3D em metal, com as fibras dos músculos)
 
    Desenha um corpo em 3D que gira, com a forma ajustada às circunferências
    e pintado conforme as dobras (gordura) e a volta de músculo.
@@ -21,11 +21,14 @@ window.Corpo3D = (() => {
   const ERRO_CIRC = 0.0277;                // mudança mínima na fita: 2,8%
   const ERRO_DOBRA = 0.1386;               // mudança mínima na dobra: 14% (e pelo menos 1 mm)
   const AMPLIA = 5;                        // aumento opcional da diferença de forma
-  const COR = { melhor: '#35c08a', igual: '#a9b4b1', pior: '#f0743e', fita: '#4fc4b1', musculo: '#4fc4b1', nada: '#59645f', osso: '#d9d8d0', neutro: '#8b9894' };
+  // Músculo em laranja, gordura em amarelo, cinza (o metal) sem medida. Decisão de 27/12/2026.
+  const COR = { melhor: '#35c08a', igual: '#8db4f0', pior: '#e5484d', fita: '#4fc4b1', musculo: '#ff6b14', nada: '#87929b' };
+  const AMARELO = ['#fff1b8', '#ffd84a', '#f0b000'];   // dobra fina, média e grossa
 
   // Partes do modelo, na ordem gravada no arquivo.
   const GRUPOS = ['pele', 'peito', 'serratil', 'abdomen', 'obliquo', 'escapula', 'dorsal', 'trapezio', 'ombro', 'biceps', 'triceps', 'gluteo',
-    'quadriceps', 'posterior', 'adutor', 'lateral', 'perna', 'pescoco', 'osso', 'antebraco'];
+    'quadriceps', 'posterior', 'adutor', 'lateral', 'perna', 'pescoco', 'osso', 'antebraco', 'cabeca', 'coluna', 'bacia'];
+  const SEM_MUSCULO = new Set(['pele', 'osso', 'cabeca', 'bacia']);
   // Qual dobra pinta cada grupo (modo Gordura) e qual circunferência (modo Músculo).
   const DOBRA_DO_GRUPO = { peito: 'peitoral', serratil: 'axilar_media', obliquo: 'suprailiaca', abdomen: 'abdominal', triceps: 'triceps', escapula: 'subescapular', dorsal: 'subescapular', quadriceps: 'coxa', perna: 'panturrilha' };
   const MUSCULO_DO_GRUPO = { peito: 'torax', serratil: 'torax', escapula: 'torax', dorsal: 'torax', biceps: 'braco', triceps: 'braco', gluteo: 'quadril', quadriceps: 'coxa', posterior: 'coxa', adutor: 'coxa', lateral: 'coxa', perna: 'panturrilha', antebraco: 'antebraco' };
@@ -77,7 +80,7 @@ window.Corpo3D = (() => {
     return m == null ? null : av.circ[k] - Math.PI * m / 10;
   }
   function corDaEscala(v, lo, hi) {
-    const p = Math.min(1, Math.max(0, (v - lo) / Math.max(1, hi - lo))), a = rgb('#f6e2a6'), b = rgb('#ee9f36'), c = rgb('#b93a0d');
+    const p = Math.min(1, Math.max(0, (v - lo) / Math.max(1, hi - lo))), [a, b, c] = AMARELO.map(rgb);
     const m = p < 0.5 ? a.map((x, i) => x + (b[i] - x) * p * 2) : b.map((x, i) => x + (c[i] - x) * (p - 0.5) * 2);
     return '#' + m.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
   }
@@ -143,9 +146,48 @@ window.Corpo3D = (() => {
     const pega = () => { const r = u.slice(o, o + nv); o += nv; return r; };
     const grupo = pega(), wBraco = pega(), wPerna = pega(), tendao = pega(), idx = new Uint32Array(ni);
     for (let i = 0, ac = 0; i < ni; i++) { const z = u[o + i] | u[o + ni + i] << 8 | u[o + 2 * ni + i] << 16; ac += (z >>> 1) ^ -(z & 1); idx[i] = ac; }
-    const m = { nv, ni, base, grupo, wBraco, wPerna, tendao, idx, ref: {} };
+    o += 3 * ni;
+    const sombra = pega(), m = { nv, ni, base, grupo, wBraco, wPerna, tendao, sombra, idx, ref: {} };
+    m.fibra = fibras(m);
     for (const k of Object.keys(FITA)) m.ref[k] = perimetro(contorno(m, base, k));
     return m;
+  }
+  /**
+   * Direção das fibras: em cada músculo, acha o eixo do comprimento e a posição de cada
+   * ponto na volta dele. O desenho usa isso para traçar as fibras de uma ponta à outra.
+   */
+  const EIXO = { peito: [1, 0.28, -0.35], dorsal: [0.45, 0.9, 0.2], gluteo: [0.75, -0.62, 0.1], obliquo: [-0.45, -0.85, 0.3], serratil: [0.2, 0.25, -1] };
+  function fibras({ nv, ni, base: P, grupo, idx }) {
+    const pai = Int32Array.from({ length: nv }, (_, i) => i), raiz = (i) => { while (pai[i] !== i) i = pai[i] = pai[pai[i]]; return i; };
+    for (let i = 0; i < ni; i += 3) { const a = raiz(idx[i]); pai[raiz(idx[i + 1])] = a; pai[raiz(idx[i + 2])] = raiz(a); }
+    const pecas = new Map();
+    for (let i = 0; i < nv; i++) { const r = raiz(i); if (pecas.has(r)) pecas.get(r).push(i); else pecas.set(r, [i]); }
+    const F = new Float32Array(nv * 4), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], norm = (v) => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+    for (const vs of pecas.values()) {
+      const ce = [0, 0, 0], M = [0, 0, 0, 0, 0, 0], nome = GRUPOS[grupo[vs[0]]];
+      for (const i of vs) for (let k = 0; k < 3; k++) ce[k] += P[i * 3 + k] / vs.length;
+      for (const i of vs) { const x = P[i * 3] - ce[0], y = P[i * 3 + 1] - ce[1], z = P[i * 3 + 2] - ce[2]; M[0] += x * x; M[1] += x * y; M[2] += x * z; M[3] += y * y; M[4] += y * z; M[5] += z * z; }
+      const mul = (v) => [M[0] * v[0] + M[1] * v[1] + M[2] * v[2], M[1] * v[0] + M[3] * v[1] + M[4] * v[2], M[2] * v[0] + M[4] * v[1] + M[5] * v[2]];
+      let e1 = [0.2, 1, 0.1];
+      if (EIXO[nome]) e1 = norm([EIXO[nome][0] * (ce[0] > 0 ? 1 : -1), EIXO[nome][1], EIXO[nome][2]]); else for (let k = 0; k < 40; k++) e1 = norm(mul(e1));
+      let e2 = Math.abs(e1[1]) > 0.8 ? [1, 0, 0] : [0, 1, 0];
+      for (let k = 0; k < 30; k++) { e2 = mul(e2); const d = dot(e2, e1); e2 = norm(e2.map((x, j) => x - d * e1[j])); }
+      const e3 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const q = vs.map(i => { const v = [P[i * 3] - ce[0], P[i * 3 + 1] - ce[1], P[i * 3 + 2] - ce[2]]; return [dot(v, e1), dot(v, e2), dot(v, e3)]; });
+      let lo = 1e9, hi = -1e9; for (const p of q) { lo = Math.min(lo, p[0]); hi = Math.max(hi, p[0]); }
+      // Largura e centro do músculo em fatias ao longo do comprimento.
+      const L = (hi - lo) || 1, K = Math.max(3, Math.min(14, Math.round(L / 0.022))), fx = Array.from({ length: K }, () => [1e9, -1e9, 1e9, -1e9]);
+      for (const p of q) { const b = (p[0] - lo) / L * (K - 1); for (const k of [Math.floor(b), Math.ceil(b)]) { const r = fx[k]; r[0] = Math.min(r[0], p[1]); r[1] = Math.max(r[1], p[1]); r[2] = Math.min(r[2], p[2]); r[3] = Math.max(r[3], p[2]); } }
+      let s = fx.map(r => r[1] > r[0] ? [(r[0] + r[1]) / 2, (r[1] - r[0]) / 2, (r[2] + r[3]) / 2, (r[3] - r[2]) / 2] : null);
+      for (let k = 0; k < K; k++) s[k] ??= s[k - 1] || s.find(Boolean) || [0, 0, 0, 0];
+      for (let v = 0; v < 2; v++) s = s.map((r, k) => r.map((x, j) => (s[Math.max(0, k - 1)][j] + 2 * x + s[Math.min(K - 1, k + 1)][j]) / 4));
+      const chapa = nome === 'abdomen', passos = Math.max(6, Math.round(Math.PI * Math.max(...s.map(r => r[1] + r[3])) / 0.0052)) * (chapa ? 1.7 : 1);
+      vs.forEach((i, j) => {
+        const p = q[j], b = Math.min(K - 1.001, (p[0] - lo) / L * (K - 1)), k = Math.floor(b), t = b - k, r = s[k].map((x, z) => x + (s[k + 1][z] - x) * t);
+        F[i * 4] = (p[1] - r[0]) / (r[1] + 0.003); F[i * 4 + 1] = chapa ? 0.9 : (p[2] - r[2]) / (r[3] + 0.003); F[i * 4 + 2] = p[0] * 42 + ce[0] * 30; F[i * 4 + 3] = passos;
+      });
+    }
+    return F;
   }
   /** Contorno (casca convexa) do corpo na altura de uma fita, cortando os triângulos. */
   function contorno(m, p, k, dy = 0) {
@@ -220,18 +262,59 @@ window.Corpo3D = (() => {
   }
 
   // ---------- desenho ----------
+  // Corpo em metal: reflexo de estúdio, fibras traçadas no próprio desenho e sombra entre os músculos.
+  // Só as partes com medida acendem, na cor da paleta. As outras ficam no cinza do metal.
   const VS = `#version 300 es
-in vec3 p;in vec3 n;in float zona;in float te;in float osso;uniform mat4 vp;uniform mat3 r;uniform sampler2D pal;out vec3 vn;out vec4 vc;out float vt;out float vo;flat out int vz;
-void main(){gl_Position=vp*vec4(p,1.);vn=r*n;vc=texelFetch(pal,ivec2(int(zona+.5),0),0);vt=te;vo=osso;vz=int(zona+.5);}`;
+in vec3 p;in vec3 n;in vec4 fb;in float zona;in float gr;in float te;in float ao;uniform mat4 vp;uniform mat3 r;uniform sampler2D pal;
+out vec3 vn;out vec3 vq;out vec3 po;out vec3 vf;flat out float vk;out float vt;out float va;out vec4 vc;out float vl;flat out int vz;flat out int vg;
+void main(){gl_Position=vp*vec4(p,1.);vn=r*n;vq=r*p;po=p;vf=fb.xyz;vk=fb.w;vt=te;va=ao;vz=int(zona+.5);vg=int(gr+.5);vc=texelFetch(pal,ivec2(vz,0),0);vl=texelFetch(pal,ivec2(vz,1),0).r;}`;
+  // fibra: quanto as fibras aparecem. 1 é o nível suave, escolhido em 27/12/2026 (menor que 1 deixa mais liso).
   const FS = `#version 300 es
-precision highp float;in vec3 vn;in vec4 vc;in float vt;in float vo;flat in int vz;uniform bool toque;uniform float pulso;out vec4 o;
-void main(){if(toque){o=vec4(float(vz)/255.,0.,0.,1.);return;}
-vec3 n=normalize(vn);vec3 c=pow(vc.rgb,vec3(2.2));vec3 tend=mix(c,vec3(.72,.70,.62),.55);c=mix(c*mix(.86,1.,vt),tend,vo>.5?0.:smoothstep(.35,1.,vt)*.75);
-if(vo>.5)c*=mix(.55,1.05,vt);
-vec3 L=normalize(vec3(-.45,.55,.75));float k=max(dot(n,L),0.),f=max(dot(n,normalize(vec3(.8,.1,.45))),0.),h=.5+.5*n.y,b=pow(1.-max(n.z,0.),3.);
-float s=pow(max(dot(n,normalize(L+vec3(0,0,1))),0.),38.);
-vec3 l=c*(vec3(1.,.97,.92)*k*1.15+vec3(.55,.75,.8)*f*.32+mix(vec3(.10,.13,.13),vec3(.30,.34,.34),h))+vec3(.35,.6,.56)*b*.30+s*.10;
-l+=c*vc.a*pulso;o=vec4(pow(l,vec3(1./2.2)),1.);}`;
+precision highp float;precision highp int;
+in vec3 vn;in vec3 vq;in vec3 po;in vec3 vf;flat in float vk;in float vt;in float va;in vec4 vc;in float vl;flat in int vz;flat in int vg;
+const float fibra=1.;uniform bool toque;uniform float pulso;out vec4 o;
+float hs(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float rd(vec2 q,float w){vec2 i=floor(q),f=fract(q);f=f*f*(3.-2.*f);float a=mod(i.x,w),b=mod(i.x+1.,w);return mix(mix(hs(vec2(a,i.y)),hs(vec2(b,i.y)),f.x),mix(hs(vec2(a,i.y+1.)),hs(vec2(b,i.y+1.)),f.x),f.y);}
+// Estudio de luz: teto claro, uma faixa de cada lado, chao escuro.
+vec3 amb(vec3 d,float a){float y=d.y,z=atan(d.x,d.z),s=smoothstep(-.8,.15,y);
+  vec3 c=mix(vec3(.020,.030,.040),vec3(.10,.15,.20),smoothstep(-.45,.85,y))+vec3(.95,1.05,1.15)*smoothstep(.55-a,.95+a,y)*.50;
+  c+=vec3(1.05,1.15,1.25)*exp(-pow((z+.95)/(.20+a),2.))*s*1.25+vec3(.75,.92,1.10)*exp(-pow((z-1.25)/(.16+a),2.))*s*.95;
+  return c+vec3(.55,.7,.85)*exp(-pow(y/(.10+a*.6),2.))*.14;}
+// Um feixe de fibras: x = inclinacao do relevo, y = sulco escuro entre feixes, z = brilho proprio.
+vec3 feixe(float x,float w){float i=mod(floor(x),w),f=fract(x);return vec3(sin(6.2831853*f),pow(.5+.5*cos(6.2831853*f),3.),hs(vec2(i,w)));}
+void main(){
+  if(toque){o=vec4(float(vz)/255.,0.,0.,1.);return;}
+  vec3 n=normalize(vn);float X=fibra*mix(.55,1.,vl)*(vg==3?.6:1.),FB=.55*X,SU=.45*X*X,TO=.6*X,FI=.5*X;bool liso=vg==0||vg==18||vg==20||vg==22;float painel=vg==4?1.-smoothstep(.905,.965,po.y):0.;
+  float th=atan(vf.y,vf.x)/6.2831853+.5,sulco=0.,tom=1.,forca=liso?0.:(1.-painel)*smoothstep(.12,.42,length(vf.xy));
+  vec2 dv=vec2(dFdx(vf.x)*vf.y-dFdx(vf.y)*vf.x,dFdy(vf.x)*vf.y-dFdy(vf.y)*vf.x)/max(dot(vf.xy,vf.xy),1e-3)/6.2831853;float larg=length(dv);
+  if(forca>0.){
+    float w1=max(5.,floor(vk*.60)),w2=w1*2.,w3=w1*5.,wo=max(3.,floor(w1*.5)),on=(rd(vec2(th*wo,vf.z*.13),wo)-.5)*2.2;
+    float a1=1.-smoothstep(.25,.60,larg*w1),a2=1.-smoothstep(.22,.55,larg*w2),a3=1.-smoothstep(.20,.50,larg*w3);
+    float vai=rd(vec2(th*w1+on,vf.z*.20),w1),fio=rd(vec2(th*w3+on*5.,vf.z*.35),w3); // cada fibra aparece e some ao longo do musculo
+    vec3 f1=feixe(th*w1+on,w1),f2=feixe(th*w2+on*2.+(vai-.5)*.9,w2);
+    float m1=mix(.45,1.,vai)*a1,m2=mix(1.,.25,vai)*a2;
+    float inc=(f1.x*.46*m1+f2.x*.34*m2)*FB+(fio-.5)*.50*a3*FI;
+    sulco=clamp(f1.y*.85*m1+f2.y*.55*m2,0.,1.)*SU;tom=1.+((f1.z-.5)*.34*a1+(f2.z-.5)*.34*a2)*TO+(fio-.5)*.75*a3*FI;
+    vec3 dx=dFdx(vq),dy=dFdy(vq),r1=cross(dy,n),r2=cross(n,dx);float det=dot(dx,r1);
+    vec3 dir=sign(det)*(dv.x*r1+dv.y*r2);dir/=max(length(dir),1e-12);n=n-dir*inc*forca;
+    if(vg==3){vec3 up=sign(det)*(dFdx(po.y)*r1+dFdy(po.y)*r2);up/=max(length(up),1e-12);
+      for(int i=0;i<3;i++){float q=po.y-(1.035+float(i)*.062+.006*sin(po.x*40.)),g=exp(-pow(q/.0065,2.));n-=up*q/.012*exp(-pow(q/.014,2.))*.50;sulco=max(sulco,g*.40);}}
+    n=normalize(n);
+    sulco*=forca;tom=mix(1.,tom,forca);
+  }
+  float oc=max(mix(.04,1.,smoothstep(.12,.95,va)),max(painel*.8,vg==22?.55:0.))*mix(1.,.30,sulco);
+  vec3 v=vec3(0,0,1),r=reflect(-v,n),L=normalize(vec3(-.45,.60,.70));float fr=pow(1.-max(n.z,0.),4.),dif=max(dot(n,L),0.),tend=smoothstep(.45,1.,vt);
+  vec3 base=liso?vec3(.44,.49,.54):mix(mix(vec3(.38,.44,.50),vec3(.60,.65,.69),tend),vec3(.62,.68,.74),painel);
+  vec3 esp=amb(r,liso?.05:.13)*mix(base,vec3(1.),fr*.6)*tom;
+  float br=pow(max(dot(n,normalize(L+v)),0.),liso?90.:40.);
+  vec3 c=esp*oc*1.12+base*(dif*.20+.025+painel*.09)*oc*tom+vec3(1.,1.05,1.1)*br*(liso?.75:.45)*oc;
+  if(vl>0.){ // parte com medida: acende na cor da paleta
+    vec3 k=pow(vc.rgb,vec3(2.2));float e=clamp((-.12+.50*max(n.z,0.)+.52*dif)*mix(.25,1.,oc)*tom-sulco*.16,0.,1.2);
+    vec3 q=mix(k*vec3(.10,.045,.03),k*vec3(.86,.72,.60),smoothstep(.02,.60,e));q=mix(q,k*1.35+vec3(.12,.07,.025),smoothstep(.62,1.15,e));
+    q=q*mix(.30,1.,oc)+esp*mix(k,vec3(1.),.18)*.75*oc+k*br*.5*oc;q*=1.+vc.a*pulso;
+    c=mix(c,q,vl*mix(1.,.62,tend));}
+  c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);o=vec4(pow(clamp(c,0.,1.),vec3(1./2.2)),1.);
+}`;
   const VF = `#version 300 es
 in vec3 p;in vec3 n;in vec3 cor;uniform mat4 vp;uniform mat3 r;out vec3 vn;out vec3 c;void main(){gl_Position=vp*vec4(p,1.);vn=r*n;c=cor;}`;
   const FF = `#version 300 es
@@ -255,10 +338,10 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, tipo, norm, passo, ini);
     };
     // Zonas: 0 nada, 1 osso e cabeça, depois uma por combinação de dobra e músculo.
-    const zonas = [{}, { osso: true }], mapa = new Map(), zona = new Uint8Array(m.nv), osso = new Uint8Array(m.nv);
+    const zonas = [{}, { osso: true }], mapa = new Map(), zona = new Uint8Array(m.nv);
     for (let i = 0; i < m.nv; i++) {
       const g = GRUPOS[m.grupo[i]];
-      if (g === 'pele' || g === 'osso') { zona[i] = 1; osso[i] = 255; continue; }
+      if (SEM_MUSCULO.has(g)) { zona[i] = 1; continue; }
       const c = MUSCULO_DO_GRUPO[g], mus = c && DOIS_LADOS.has(c) ? c + (m.base[i * 3] > 0 ? '_e' : '_d') : c || null, gor = DOBRA_DO_GRUPO[g] || null, ch = gor + '|' + mus;
       if (!mapa.has(ch)) { mapa.set(ch, zonas.length); zonas.push({ gordura: gor, musculo: mus }); }
       zona[i] = mapa.get(ch);
@@ -267,7 +350,8 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     const vc = gl.createVertexArray(); gl.bindVertexArray(vc);
     const bPos = buffer(new Float32Array(m.nv * 3), gl.DYNAMIC_DRAW); atributo(pc, 'p', bPos, 3, gl.FLOAT);
     const bNor = buffer(new Float32Array(m.nv * 3), gl.DYNAMIC_DRAW); atributo(pc, 'n', bNor, 3, gl.FLOAT);
-    atributo(pc, 'zona', buffer(zona), 1, gl.UNSIGNED_BYTE); atributo(pc, 'te', buffer(m.tendao), 1, gl.UNSIGNED_BYTE, true); atributo(pc, 'osso', buffer(osso), 1, gl.UNSIGNED_BYTE, true);
+    atributo(pc, 'zona', buffer(zona), 1, gl.UNSIGNED_BYTE); atributo(pc, 'te', buffer(m.tendao), 1, gl.UNSIGNED_BYTE, true); atributo(pc, 'ao', buffer(m.sombra), 1, gl.UNSIGNED_BYTE, true);
+    atributo(pc, 'gr', buffer(m.grupo), 1, gl.UNSIGNED_BYTE); atributo(pc, 'fb', buffer(m.fibra), 4, gl.FLOAT);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
     const vf = gl.createVertexArray(); gl.bindVertexArray(vf);
     const bF = buffer(new Float32Array(9), gl.DYNAMIC_DRAW); atributo(pf, 'p', bF, 3, gl.FLOAT, false, 36, 0); atributo(pf, 'n', bF, 3, gl.FLOAT, false, 36, 12); atributo(pf, 'cor', bF, 3, gl.FLOAT, false, 36, 24);
@@ -280,7 +364,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       gl, zonas, N,
       forma(pos, nor) { gl.bindBuffer(gl.ARRAY_BUFFER, bPos); gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos); gl.bindBuffer(gl.ARRAY_BUFFER, bNor); gl.bufferSubData(gl.ARRAY_BUFFER, 0, nor); },
       fitas(v) { nF = v.length / 9; gl.bindBuffer(gl.ARRAY_BUFFER, bF); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW); },
-      paleta(bytes) { gl.bindTexture(gl.TEXTURE_2D, pal); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes); },
+      paleta(bytes) { gl.bindTexture(gl.TEXTURE_2D, pal); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes); },
       desenhar({ V, R }, pulso, toque) {
         gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
         gl.useProgram(pc); gl.uniformMatrix4fv(uc.vp, false, V); gl.uniformMatrix3fv(uc.r, false, R); gl.uniform1i(uc.toque, toque ? 1 : 0); gl.uniform1f(uc.pulso, pulso);
@@ -358,8 +442,9 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     function pintar(rs) {
       const por = Object.fromEntries(rs.map(r => [r.k, r]));
       pintor.zonas.forEach((z, i) => {
-        const r = por[z[modo]], h = z.osso ? COR.osso : r ? r.cor : modo === 'medidas' ? COR.neutro : COR.nada;
-        palAlvo.set([...rgb(h), r && sel === r.k ? 1 : 0], i * 4);
+        const r = modo === 'medidas' ? null : por[z[modo]], marcado = r && sel === r.k;
+        palAlvo.set([...rgb(r ? r.cor : COR.nada), marcado ? 1 : 0], i * 4);
+        palAlvo[(pintor.N + i) * 4] = !r ? 0 : !sel || marcado ? 1 : 0.4;   // quanto a parte acende; com uma escolhida, as outras baixam
       });
     }
     function montarFitas(rs) {
@@ -438,7 +523,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       if (modo === 'gordura' && !comparar && rs.length) {
         const vs = rs.map(r => r.v), p = cria('p', 'c3-pontas');
         p.append(cria('span', '', `${num(Math.min(...vs))} mm: menos gordura`), cria('span', '', `${num(Math.max(...vs))} mm: mais gordura`));
-        legenda.append(cria('div', 'c3-escala'), p, cria('p', 'suave', 'Clara é a dobra mais fina desta avaliação, escura é a mais grossa.'));
+        legenda.append(cria('div', 'c3-escala'), p, cria('p', 'suave', 'Amarelo claro é a dobra mais fina desta avaliação, amarelo forte é a mais grossa.'));
       } else if (modo === 'musculo' && !comparar) item(COR.musculo, 'Tem medida e dá para acompanhar o músculo.');
       else if (modo === 'medidas') item(COR.fita, comparar ? 'A medida mudou.' : 'Por onde a fita passou.');
       else { item(COR.melhor, modo === 'gordura' ? 'Gordura diminuiu.' : 'Músculo aumentou.'); item(COR.pior, modo === 'gordura' ? 'Gordura aumentou.' : 'Músculo diminuiu.'); }
@@ -485,13 +570,14 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       else { sel = null; tela(!!z && !z.osso && modo !== 'medidas'); }
     });
 
-    let ultimo = 0, larg = 0;
+    // Nitidez: até 3 pontos por pixel no celular. Se o aparelho não acompanhar (menos de 25 quadros por segundo), baixa sozinha.
+    let ultimo = 0, larg = 0, nitidez = 3, seguidos = 0, soma = 0;
     function quadro(h) {
       if (!no.isConnected) { pintor.soltar(); observador?.disconnect(); return; }   // saiu da tela: libera a memória
       requestAnimationFrame(quadro);
       const dt = Math.min(0.05, (h - ultimo) / 1000); ultimo = h;
       if (!visivel) return;
-      const dp = Math.min(2, window.devicePixelRatio || 1), w = Math.round(canvas.clientWidth * dp), a = Math.round(canvas.clientHeight * dp);
+      const dp = Math.min(nitidez, canvas.clientWidth < 520 ? 3 : 2, window.devicePixelRatio || 1), w = Math.round(canvas.clientWidth * dp), a = Math.round(canvas.clientHeight * dp);
       if (!w || !a) return;
       if (canvas.width !== w || canvas.height !== a) { canvas.width = w; canvas.height = a; sujo = true; if (w !== larg) { larg = w; for (const r of Object.values(nosRotulo)) r.w = 0; } }
       if (alvo !== null) { let d = alvo - yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); yaw += d * Math.min(1, dt * 7); if (Math.abs(d) < 0.004) alvo = null; sujo = true; }
@@ -502,10 +588,11 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       let cor = false;
       for (let i = 0; i < palAtual.length; i++) { const d = palAlvo[i] - palAtual[i]; if (Math.abs(d) > 0.002) { palAtual[i] += d * Math.min(1, dt * 8); cor = true; } palBytes[i] = Math.round(palAtual[i] * 255); }
       if (cor) { pintor.paleta(palBytes); sujo = true; }
-      if (!sujo && !sel) return;                                         // nada mudou: não gasta bateria
-      sujo = false;
+      if (!sujo && !sel) { seguidos = soma = 0; return; }                // nada mudou: não gasta bateria
+      sujo = false; soma += dt;
+      if (++seguidos === 24) { if (soma / 24 > 0.04 && nitidez > 1.5) nitidez = Math.max(1.5, Math.min(nitidez, dp) - 0.5); seguidos = soma = 0; }
       const cam = camera(yaw, pitch, w / a);
-      pintor.desenhar(cam, 0.55 + 0.35 * Math.sin(h / 260), false); posicionarRotulos(cam);
+      pintor.desenhar(cam, 0.22 + 0.20 * Math.sin(h / 300), false); posicionarRotulos(cam);
     }
     let observador = null;
     const falhou = (e) => {
@@ -522,7 +609,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
         for (let i = 0; i < 20 && !no.isConnected; i++) await new Promise(r => setTimeout(r, 25));
         if (!no.isConnected) return;
         pos = new Float32Array(m.nv * 3); nor = new Float32Array(m.nv * 3);
-        const p = criarPintor(canvas, m); palAtual = new Float32Array(p.N * 4); palAlvo = new Float32Array(p.N * 4); palBytes = new Uint8Array(p.N * 4);
+        const p = criarPintor(canvas, m); palAtual = new Float32Array(p.N * 8); palAlvo = new Float32Array(p.N * 8); palBytes = new Uint8Array(p.N * 8);
         recalcularForma(); fAtual = { ...fAlvo }; deformar(m, fAtual, pos, nor); p.forma(pos, nor);
         pintor = p; tela(); palAtual.set(palAlvo); palAtual.forEach((v, i) => { palBytes[i] = Math.round(v * 255); }); p.paleta(palBytes);
         if ('IntersectionObserver' in window) { observador = new IntersectionObserver(([x]) => { visivel = x.isIntersecting; sujo = true; }); observador.observe(palco); }
@@ -531,7 +618,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       } catch (e) { falhou(e); }
     })();
     // Leitura do estado, só para os testes automáticos.
-    no.estado = () => ({ modo, comparar, sel, girando, yaw, pronto: !!pintor, perimetros: m && pos ? Object.fromEntries(Object.keys(FITA).map(k => [k, perimetro(contorno(m, pos, k)) * altura / ALTURA_MODELO * 100])) : null });
+    no.estado = () => ({ nitidez, modo, comparar, sel, girando, yaw, pronto: !!pintor, perimetros: m && pos ? Object.fromEntries(Object.keys(FITA).map(k => [k, perimetro(contorno(m, pos, k)) * altura / ALTURA_MODELO * 100])) : null });
     return no;
   }
 

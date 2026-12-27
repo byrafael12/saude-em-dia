@@ -10,7 +10,7 @@
 // (Controle Financeiro e Receitas, no mesmo endereço github.io, não são afetados).
 // =====================================================================
 
-const CACHE = 'saude-app-9';
+const CACHE = 'saude-app-10';
 const ARQUIVOS = [
   './', 'index.html', 'app.js', 'styles.css', 'manifest.webmanifest', 'lib/supabase.js',
   'corpo3d.js', 'corpo3d-modelo.js',

@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## Versão 8 (27/12/2026) · Corpo 3D em metal, com as fibras dos músculos
+
+- Corpo 3D com acabamento de metal: cabeça lisa, fibras discretas em cada músculo, reflexo e sombra entre as partes.
+- Cores novas: **músculo em laranja**, **gordura em amarelo** (claro na dobra fina, forte na grossa) e **cinza** onde não há medida.
+- Na comparação entre avaliações: verde melhorou, vermelho piorou e azul claro sem mudança clara. Antes, "piorou" era laranja, que agora é a cor do músculo.
+- Ao escolher uma parte, ela brilha e as outras baixam.
+- Desenho mais nítido no celular. Se o aparelho ficar lento, o app baixa a nitidez sozinho.
+- A forma continua ajustada às medidas da avaliação. As contas não mudaram.
+- O modelo passa de 282 KB para 370 KB e continua sendo carregado só na Academia.
+- Nada muda no banco, no backup, no Apps Script nem na política de segurança da página.
+
 ## Versão 7 (26/12/2026) · Corpo 3D, panturrilha e antebraço
 
 - Aba Academia: cartão **Corpo 3D**, que gira sozinho ou com o dedo. A forma segue as circunferências da avaliação. Modos Medidas (por onde passou a fita), Gordura (dobras) e Músculo (circunferência menos π × dobra). Tocar numa parte mostra o valor.
