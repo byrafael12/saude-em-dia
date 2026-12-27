@@ -1,9 +1,9 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 6: gráfico de evolução e Academia no Relatório)
+   Saúde em dia · app.js (versão 7: corpo 3D, panturrilha e antebraço)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
-   % de gordura, fotos e gráfico de evolução); remédios e suplementos; compartilhar no WhatsApp;
+   % de gordura, fotos, gráfico de evolução e corpo 3D); remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -27,7 +27,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '6';  // Gráfico de evolução e Academia no Relatório (17/12/2026)
+const VERSAO = '7';  // Corpo 3D, panturrilha e antebraço, lembrete do personal (26/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -288,6 +288,7 @@ function telaInicio() {
     avaliacao && diasDesde(avaliacao.data) >= DIAS_LEMBRETE_AVALIACAO ? el('div', { class: 'faixa', role: 'status' },
       `Última avaliação do personal em ${dataBr(avaliacao.data)} (há ${diasDesde(avaliacao.data)} dias). Hora de uma nova. `,
       el('a', { href: '#/academia/nova' }, 'Registrar avaliação')) : null,
+    avaliacao && diasDesde(avaliacao.data) >= DIAS_LEMBRETE_AVALIACAO - DIAS_AVISO_PERSONAL ? cartaoPedidos(avaliacao, true) : null,
     el('div', { class: 'acoes-grandes' },
       el('a', { class: 'botao principal', href: '#/exame-novo/escanear' }, el('span', { 'aria-hidden': 'true', text: '📷' }), 'Escanear laudo'),
       el('a', { class: 'botao', href: '#/exame-novo/arquivo' }, el('span', { 'aria-hidden': 'true', text: '📄' }), 'Enviar arquivo'),
@@ -881,9 +882,20 @@ function telaFormularioMedidas(idEditar = null) {
 const DIAS_LEMBRETE_AVALIACAO = 90;          // avaliação a cada 3 meses
 const DOBRAS = [['peitoral', 'Peitoral'], ['axilar_media', 'Axilar média'], ['suprailiaca', 'Suprailíaca'], ['abdominal', 'Abdominal'],
   ['triceps', 'Tríceps'], ['subescapular', 'Subescapular'], ['coxa', 'Coxa']];
+// Dobras a mais: guardadas e mostradas, mas FORA da conta do % de gordura (o método usa só as 7 acima).
+const DOBRAS_EXTRAS = [['panturrilha', 'Panturrilha']];
+const DOBRAS_TODAS = [...DOBRAS, ...DOBRAS_EXTRAS];
 const CIRCUNFERENCIAS = [['torax', 'Tórax'], ['cintura', 'Cintura'], ['abdomen', 'Abdômen'], ['quadril', 'Quadril'],
-  ['braco_d', 'Braço direito'], ['braco_e', 'Braço esquerdo'], ['coxa_d', 'Coxa direita'], ['coxa_e', 'Coxa esquerda']];
+  ['braco_d', 'Braço direito'], ['braco_e', 'Braço esquerdo'], ['antebraco_d', 'Antebraço direito'], ['antebraco_e', 'Antebraço esquerdo'],
+  ['coxa_d', 'Coxa direita'], ['coxa_e', 'Coxa esquerda'], ['panturrilha_d', 'Panturrilha direita'], ['panturrilha_e', 'Panturrilha esquerda']];
+// Onde passar a fita (pontos do ACSM, o colégio americano de medicina do esporte).
+const ONDE_MEDIR = {
+  cintura: 'Parte mais estreita, acima do umbigo', abdomen: 'Na linha do umbigo', quadril: 'Maior volta dos glúteos',
+  antebraco_d: 'Maior volta, braço solto e palma para a frente', antebraco_e: 'Maior volta, braço solto e palma para a frente',
+  panturrilha_d: 'Maior volta entre o joelho e o tornozelo', panturrilha_e: 'Maior volta entre o joelho e o tornozelo'
+};
 const MAX_LEITURAS = 3;
+const DIAS_AVISO_PERSONAL = 14;              // o Início lembra 2 semanas antes da próxima avaliação
 
 /** Avaliações da mais recente para a mais antiga (cópia antiga do aparelho pode não ter a lista). */
 const avaliacoesDe = () => estado.dados?.avaliacoes || [];
@@ -898,7 +910,7 @@ function mediaDobra(v) {
 
 /** Resultados de uma avaliação: médias, soma das 7 dobras, % de gordura, massas e cintura/quadril. */
 function composicao(av) {
-  const medias = Object.fromEntries(DOBRAS.map(([k]) => [k, mediaDobra(av?.dobras?.[k])]));
+  const medias = Object.fromEntries(DOBRAS_TODAS.map(([k]) => [k, mediaDobra(av?.dobras?.[k])]));
   const completas = DOBRAS.every(([k]) => medias[k] != null);
   const soma = completas ? DOBRAS.reduce((s, [k]) => s + medias[k], 0) : null;
   const c = av?.circunferencias || {};
@@ -928,6 +940,44 @@ function somarDias(iso, dias) {
   const d = new Date(String(iso).slice(0, 10) + 'T12:00:00');
   d.setDate(d.getDate() + dias);
   return d.toISOString().slice(0, 10);
+}
+
+/** Cintura maior que o abdômen não combina com os pontos de medida: avisa, sem mudar nada. */
+function avisoCintura(circ) {
+  const c = Number(circ?.cintura), a = Number(circ?.abdomen);
+  return c > 0 && a > 0 && c > a
+    ? `Cintura (${numeroCurto(c)} cm) maior que o abdômen (${numeroCurto(a)} cm). A cintura é a parte mais estreita, então deveria ser a menor. Os números podem estar trocados ou a fita passou em outra altura: confirme com o personal.`
+    : null;
+}
+/** O que falta pedir ao personal, olhando a última avaliação. Some sozinho quando a medida é registrada. */
+function pedidosAoPersonal(av) {
+  if (!av) return [];
+  const c = av.circunferencias || {}, tem = (k) => Number(c[k]) > 0, lista = [];
+  const semFita = !tem('panturrilha_d') || !tem('panturrilha_e'), semPinca = mediaDobra(av.dobras?.panturrilha) == null;
+  if (semFita || semPinca) lista.push(['Panturrilha', [semFita ? 'fita na maior volta, direita e esquerda' : null, semPinca ? 'pinça na parte de dentro, na mesma altura' : null].filter(Boolean).join('; ') + '.']);
+  if (!tem('antebraco_d') || !tem('antebraco_e')) lista.push(['Antebraço', 'só a fita, na maior volta, direito e esquerdo, com o braço solto e a palma para a frente.']);
+  if (avisoCintura(c)) lista.push(['Cintura e abdômen', `confirmar a altura da fita. Cintura: parte mais estreita, acima do umbigo. Abdômen: na linha do umbigo. Na última, a cintura (${numeroCurto(c.cintura)}) ficou maior que o abdômen (${numeroCurto(c.abdomen)}).`]);
+  return lista;
+}
+function cartaoPedidos(av, aberto = false) {
+  const lista = pedidosAoPersonal(av);
+  return lista.length ? el('details', { class: 'cartao pedidos', open: aberto },
+    el('summary', { text: `📌 Pedir ao personal (${lista.length})` }),
+    el('ul', {}, lista.map(([nome, texto]) => el('li', {}, el('b', { text: nome + ': ' }), texto)))) : null;
+}
+
+/** Corpo 3D (corpo3d.js). Sem o arquivo ou sem medidas, o cartão não aparece. */
+function cartaoCorpo3D(av, ant, r, ra, proxima) {
+  const paraDesenho = (a, res) => ({ data: dataBr(a.data), dobras: res.medias,
+    circ: Object.fromEntries(CIRCUNFERENCIAS.map(([k]) => [k, Number(a.circunferencias?.[k])]).filter(([, n]) => n > 0)) });
+  const atual = av ? paraDesenho(av, r) : null;
+  if (!window.Corpo3D || !atual || (!Object.keys(atual.circ).length && !Object.values(atual.dobras).some(v => v != null))) return null;
+  const altura = Number(estado.dados.medidas.find(x => Number(x.altura_m) > 0)?.altura_m) || undefined;
+  return el('section', { class: 'cartao' },
+    el('div', { class: 'titulo-linha' }, el('h2', { text: 'Corpo 3D' }), el('span', { class: 'suave', text: dataBr(av.data) })),
+    window.Corpo3D.montar({ atual, anterior: ant ? paraDesenho(ant, ra) : null, altura,
+      avisoSemAnterior: `A partir da 2ª avaliação${proxima ? ` (${dataBr(proxima)} em diante)` : ''}, o corpo mostra também o que mudou.` }),
+    el('p', { class: 'suave sem-margem', text: 'Ilustração feita com as medidas do personal, não é um exame. O rosto e as partes sem medida são de um modelo padrão.' }));
 }
 
 function telaAcademia(idVer = null) {
@@ -967,9 +1017,10 @@ function telaAcademia(idVer = null) {
     el('div', { class: 'tabela-rolagem' }, el('table', {},
       el('thead', {}, el('tr', {}, el('th', { text: 'Medida' }), el('th', { class: 'num', text: dataBr(av.data).slice(0, 5) }), el('th', { class: 'num', text: 'Variação' }))),
       el('tbody', {}, linhasCirc))),
+    avisoCintura(av.circunferencias) ? el('p', { class: 'faixa', text: avisoCintura(av.circunferencias) }) : null,
     el('p', { class: 'suave sem-margem', text: 'Pontos de medida do personal. A cintura no umbigo do IMC é outra série.' })) : null;
 
-  const linhasDobras = av ? DOBRAS.filter(([k]) => r.medias[k] != null).map(([k, nome]) => el('tr', {},
+  const linhasDobras = av ? DOBRAS_TODAS.filter(([k]) => r.medias[k] != null).map(([k, nome]) => el('tr', {},
     el('td', { text: nome }),
     el('td', { class: 'num suave', text: leiturasValidas(av.dobras[k]).map(n => numeroCurto(n)).join(' · ') }),
     el('td', { class: 'num', text: numeroCurto(r.medias[k]) }),
@@ -978,7 +1029,8 @@ function telaAcademia(idVer = null) {
     el('h2', { text: 'Dobras cutâneas (mm)' }),
     el('div', { class: 'tabela-rolagem' }, el('table', {},
       el('thead', {}, el('tr', {}, ...['Ponto', 'Leituras', 'Média', 'Variação'].map((t, i) => el('th', { class: i ? 'num' : null, text: t })))),
-      el('tbody', {}, linhasDobras)))) : null;
+      el('tbody', {}, linhasDobras))),
+    DOBRAS_EXTRAS.some(([k]) => r.medias[k] != null) ? el('p', { class: 'suave sem-margem', text: 'A dobra da panturrilha não entra na soma das 7 nem no % de gordura.' }) : null) : null;
 
   const cartaoHistorico = lista.length ? el('section', { class: 'cartao' },
     el('h2', { text: 'Histórico de avaliações' }),
@@ -995,6 +1047,8 @@ function telaAcademia(idVer = null) {
     av ? null : el('section', { class: 'cartao' },
       el('h2', { text: 'Nenhuma avaliação ainda' }),
       el('p', { class: 'suave', text: 'Registre a avaliação do personal: peso, circunferências e as 7 dobras cutâneas. O app calcula o % de gordura e as massas gorda e magra.' })),
+    idVer ? null : cartaoPedidos(ultima),
+    cartaoCorpo3D(av, ant, r, ra, proxima),
     !idVer && av ? cartaoEvolucao(proxima) : null,
     cartaoResultado, av ? cartaoFotos(av) : null, cartaoCirc, cartaoDobras, cartaoHistorico,
     el('a', { class: 'botao principal largo', href: '#/academia/nova' }, '+ Nova avaliação'),
@@ -1177,28 +1231,31 @@ function telaFormularioAvaliacao(idEditar = null) {
   const campoPeso = entrada('a-peso', base ? numeroCurto(base.peso_kg, 2) : '', 'Ex.: 69');
   const campoObs = el('input', { id: 'a-obs', type: 'text', maxlength: 1000, placeholder: 'Opcional', value: base?.observacoes || '' });
   const circ = Object.fromEntries(CIRCUNFERENCIAS.map(([k]) => [k, entrada('a-c-' + k, base?.circunferencias?.[k] != null ? numeroCurto(base.circunferencias[k], 2) : '', 'cm')]));
-  const dob = Object.fromEntries(DOBRAS.map(([k]) => {
+  const dob = Object.fromEntries(DOBRAS_TODAS.map(([k]) => {
     const l = leiturasValidas(base?.dobras?.[k]);
     return [k, Array.from({ length: MAX_LEITURAS }, (_, i) => entrada(`a-d-${k}-${i + 1}`, l[i] != null ? numeroCurto(l[i], 2) : '', i ? `${i + 1}ª (opcional)` : '1ª leitura'))];
   }));
-  const mediasTexto = Object.fromEntries(DOBRAS.map(([k]) => [k, el('small', { class: 'suave' })]));
+  const mediasTexto = Object.fromEntries(DOBRAS_TODAS.map(([k]) => [k, el('small', { class: 'suave' })]));
   // Peso também no IMC (só em avaliação nova; decisão de 17/12/2026).
   const campoNoImc = el('input', { id: 'a-imc', type: 'checkbox', checked: !existente });
   const campoCinturaUmbigo = entrada('a-cintura-umbigo', '', 'Opcional, cm');
   const campoAltura = entrada('a-altura', ultimaMedida ? numeroBr(ultimaMedida.altura_m, 2) : '', 'Ex.: 1,76');
   const previa = el('p', { class: 'previa', role: 'status' });
+  const alertaCintura = el('p', { class: 'faixa', role: 'status', id: 'a-alerta-cintura', hidden: true });
 
   function lerForm() {
     const circunferencias = {}, dobras = {};
     for (const [k] of CIRCUNFERENCIAS) { const n = lerNumero(circ[k].value); if (n !== null) circunferencias[k] = n; }
-    for (const [k] of DOBRAS) { const l = dob[k].map(c => lerNumero(c.value)).filter(n => n !== null); if (l.length) dobras[k] = l; }
+    for (const [k] of DOBRAS_TODAS) { const l = dob[k].map(c => lerNumero(c.value)).filter(n => n !== null); if (l.length) dobras[k] = l; }
     const idade = lerNumero(campoIdade.value);
     return { data: campoData.value, avaliador: campoAvaliador.value.trim() || null, idade_anos: idade, peso_kg: lerNumero(campoPeso.value),
       circunferencias, dobras, observacoes: campoObs.value.trim() || null };
   }
   function calcular() {
     const v = lerForm();
-    for (const [k] of DOBRAS) { const md = mediaDobra(v.dobras[k]); mediasTexto[k].textContent = md != null && (v.dobras[k] || []).length > 1 ? `média ${numeroCurto(md)} mm` : ''; }
+    const alerta = avisoCintura(v.circunferencias);
+    alertaCintura.hidden = !alerta; alertaCintura.textContent = alerta || '';
+    for (const [k] of DOBRAS_TODAS) { const md = mediaDobra(v.dobras[k]); mediasTexto[k].textContent = md != null && (v.dobras[k] || []).length > 1 ? `média ${numeroCurto(md)} mm` : ''; }
     const r = composicao(v);
     const faltam = DOBRAS.filter(([k]) => r.medias[k] == null).length;
     previa.textContent = r.gordura != null
@@ -1217,11 +1274,14 @@ function telaFormularioAvaliacao(idEditar = null) {
       el('div', { class: 'campo' }, el('label', { for: 'a-peso', text: 'Peso (kg)' }), campoPeso),
       el('div', { class: 'campo' }, el('label', { for: 'a-idade', text: 'Idade (anos)' }), campoIdade, el('small', { text: 'Entra na fórmula do % de gordura' }))),
     el('h2', { text: 'Circunferências (cm)' }),
-    el('div', { class: 'linha-campos' }, CIRCUNFERENCIAS.map(([k, nome]) => el('div', { class: 'campo' }, el('label', { for: 'a-c-' + k, text: nome }), circ[k]))),
+    el('div', { class: 'linha-campos' }, CIRCUNFERENCIAS.map(([k, nome]) => el('div', { class: 'campo' }, el('label', { for: 'a-c-' + k, text: nome }), circ[k],
+      ONDE_MEDIR[k] ? el('small', { text: ONDE_MEDIR[k] }) : null))),
+    alertaCintura,
     el('h2', { text: 'Dobras cutâneas (mm)' }),
     el('p', { class: 'suave', text: 'Até 3 leituras por ponto, como o personal anota (ex.: 4/7/8). Vale a média.' }),
-    DOBRAS.map(([k, nome]) => el('div', { class: 'campo' },
-      el('label', { for: `a-d-${k}-1`, text: nome }), el('div', { class: 'leituras' }, dob[k]), mediasTexto[k])),
+    DOBRAS_TODAS.map(([k, nome]) => el('div', { class: 'campo' },
+      el('label', { for: `a-d-${k}-1`, text: nome }), el('div', { class: 'leituras' }, dob[k]), mediasTexto[k],
+      k === 'panturrilha' ? el('small', { text: 'Opcional. Parte de dentro da perna, na maior volta. Não entra no % de gordura.' }) : null)),
     previa,
     existente ? null : el('section', { class: 'cartao' },
       el('label', { class: 'campo marcar', for: 'a-imc' }, campoNoImc, el('span', { text: 'Registrar este peso também no IMC' })),
@@ -1253,7 +1313,7 @@ function telaFormularioAvaliacao(idEditar = null) {
     if (!v.peso_kg || v.peso_kg < 20 || v.peso_kg > 400) return alert('Peso inválido. Use kg, ex.: 69');
     if (!Number.isInteger(v.idade_anos) || v.idade_anos < 18 || v.idade_anos > 100) return alert('Idade inválida. Use anos inteiros, ex.: 48');
     for (const [k, nome] of CIRCUNFERENCIAS) if (v.circunferencias[k] != null && (v.circunferencias[k] < 10 || v.circunferencias[k] > 250)) return alert(`${nome}: medida inválida. Use cm, ex.: 91`);
-    for (const [k, nome] of DOBRAS) if ((v.dobras[k] || []).some(n => n <= 0 || n > 80)) return alert(`${nome}: leitura inválida. Use mm, entre 1 e 80.`);
+    for (const [k, nome] of DOBRAS_TODAS) if ((v.dobras[k] || []).some(n => n <= 0 || n > 80)) return alert(`${nome}: leitura inválida. Use mm, entre 1 e 80.`);
     const faltam = DOBRAS.filter(([k]) => !v.dobras[k]).map(([, n]) => n);
     if (faltam.length && !confirm(`Faltam dobras (${faltam.join(', ')}). Sem as 7, o app não calcula o % de gordura. Salvar assim mesmo?`)) return;
     const noImc = !existente && campoNoImc.checked;
@@ -1282,7 +1342,7 @@ function telaFormularioAvaliacao(idEditar = null) {
   });
 
   mostrar(voltar(existente ? `#/academia/ver/${existente.id}` : '#/academia', '← Cancelar'),
-    el('h1', { text: existente ? 'Corrigir avaliação' : 'Nova avaliação' }), form);
+    el('h1', { text: existente ? 'Corrigir avaliação' : 'Nova avaliação' }), existente ? null : cartaoPedidos(anterior, true), form);
 }
 
 // ---------------------------------------------------------------------
@@ -1655,7 +1715,7 @@ async function importarDados(arquivo) {
         .map(([k, v]) => [k, lista ? leiturasValidas(v).slice(0, MAX_LEITURAS) : Number(v)]).filter(([, v]) => lista ? v.length : Number.isFinite(v)));
       const novas = avaliacoes.filter(a => /^\d{4}-\d{2}-\d{2}$/.test(String(a?.data)) && !existentes.has(a.data)).map(a => ({
         data: a.data, avaliador: a.avaliador ? String(a.avaliador).slice(0, 120) : null, idade_anos: Number(a.idade_anos), peso_kg: Number(a.peso_kg),
-        circunferencias: so(a.circunferencias, CIRCUNFERENCIAS, false), dobras: so(a.dobras, DOBRAS, true),
+        circunferencias: so(a.circunferencias, CIRCUNFERENCIAS, false), dobras: so(a.dobras, DOBRAS_TODAS, true),
         observacoes: a.observacoes ? String(a.observacoes).slice(0, 1000) : null
       }));
       if (novas.length) {
@@ -2711,7 +2771,9 @@ function telaAjustes() {
         el('a', { class: 'botao', href: '#/restaurar' }, '♻️ Restaurar backup'))),
     el('section', { class: 'cartao' },
       el('h2', { text: 'Sobre' }),
-      el('p', { class: 'suave', text: `Saúde em dia, versão ${VERSAO}. Organiza informações; não substitui avaliação médica.` })),
+      el('p', { class: 'suave', text: `Saúde em dia, versão ${VERSAO}. Organiza informações; não substitui avaliação médica.` }),
+      el('p', { class: 'suave sem-margem' }, 'Corpo 3D adaptado de ', el('a', { href: 'https://github.com/cadenburleson/fitnit-anatomy', target: '_blank', rel: 'noopener noreferrer' }, 'Fitnit Anatomy, de Caden Burleson'),
+        ' (', el('a', { href: 'https://creativecommons.org/licenses/by/4.0/deed.pt-br', target: '_blank', rel: 'noopener noreferrer' }, 'CC BY 4.0'), '). BodyParts3D, © The Database Center for Life Science, licença CC Atribuição 4.0 Internacional.')),
     el('button', { class: 'botao perigo', type: 'button', onclick: sair }, 'Sair da conta'));
 }
 

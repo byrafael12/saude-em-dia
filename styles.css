@@ -317,3 +317,49 @@ html, body { overflow-x: hidden; }
 .g-amostra { display: inline-block; width: 18px; border-top: 2px solid var(--destaque); }
 .g-amostra.b { border-top: 2px dashed var(--texto-suave); }
 .resumo b i.variacao { font-style: normal; font-weight: 400; font-size: 0.75rem; color: var(--texto-suave); }
+
+/* Versão 7: lembrete do personal e corpo 3D */
+.pedidos summary { cursor: pointer; font-weight: 600; min-height: 28px; }
+.pedidos ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 6px; font-size: 0.92rem; }
+.c3 { display: grid; gap: 12px; margin-bottom: 8px; }
+.c3 p { margin: 0; }
+.c3-seg { display: flex; background: var(--fundo); border: 1px solid var(--borda); border-radius: 12px; padding: 3px; }
+.c3 button { font: inherit; color: inherit; cursor: pointer; }
+.c3 button:focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
+.c3-seg button { flex: 1; border: 0; background: none; border-radius: 9px; min-height: 44px; padding: 0 6px; font-size: 0.9rem; color: var(--texto-suave); }
+.c3-seg button[aria-pressed="true"] { background: var(--destaque); color: var(--destaque-texto); font-weight: 600; }
+.c3-palco { position: relative; height: min(560px, 68vh); min-height: 420px; border-radius: 14px; overflow: hidden; color: #e8f0ee; background: radial-gradient(circle at 50% 42%, #2b4a44 0, #18241f 48%, #0f1513 100%); }
+.c3-palco.c3-sem { height: auto; min-height: 0; padding: 16px; }
+.c3-palco canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; cursor: grab; }
+.c3-palco canvas:active { cursor: grabbing; }
+.c3-mira { position: absolute; left: 50%; top: 50%; width: min(94%, 520px); transform: translate(-50%, -50%); opacity: 0.5; }
+.c3-mira circle { fill: none; stroke: #4fb3a3; stroke-opacity: 0.35; }
+.c3-mira .riscos { stroke-width: 8; stroke-dasharray: 1 10; }
+.c3-linhas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0.8; }
+.c3-linhas.c3-oculto { display: none; }
+.c3-linhas polyline { fill: none; stroke: #4fc4b1; stroke-width: 1.2; }
+.c3-linhas .apagado, .c3-rotulo.apagado { opacity: 0.3; }
+.c3 .c3-rotulo { position: absolute; left: 12px; transform: translateY(-50%); border: 0; background: none; padding: 6px 0; font-size: 0.78rem; line-height: 1.2; white-space: nowrap; text-align: left; }
+.c3 .c3-rotulo.direita { left: auto; right: 12px; text-align: right; }
+.c3-rotulo b { display: block; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+.c3-faixa { position: absolute; left: 12px; right: 12px; top: 10px; font-size: 0.8rem; color: #c9d6d3; pointer-events: none; }
+.c3-vistas { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; justify-content: center; gap: 8px; }
+.c3-vistas button { min-height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(15, 21, 19, 0.7); font-size: 0.88rem; }
+.c3-vistas button[aria-pressed="true"] { background: #e8f0ee; color: #0f1513; }
+.c3-amplia { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 0.92rem; }
+.c3-amplia input { width: 22px; min-height: 22px; accent-color: var(--destaque); }
+.c3-detalhe { display: grid; gap: 4px; background: var(--destaque-suave); border-radius: 10px; padding: 10px 12px; }
+.c3-num { font-size: 1.6rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.c3-legenda { display: grid; gap: 8px; font-size: 0.9rem; }
+.c3-legenda > div:not(.c3-escala) { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 10px; align-items: start; }
+.c3-legenda .c3-cor { margin-top: 4px; }
+.c3-cor { width: 14px; height: 14px; border-radius: 4px; }
+.c3-escala { height: 12px; border-radius: 6px; background: linear-gradient(90deg, #f6e2a6, #ee9f36, #b93a0d); }
+.c3-pontas { display: flex; justify-content: space-between; gap: 8px; font-size: 0.85rem; color: var(--texto-suave); }
+.c3-lista summary { cursor: pointer; font-weight: 600; min-height: 44px; display: list-item; padding: 10px 0; }
+.c3-lista ul { list-style: none; margin: 0; padding: 0; }
+.c3-lista li button { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; min-height: 44px; border: 0; border-top: 1px solid var(--borda); background: none; text-align: left; padding: 4px 2px; font-size: 0.95rem; }
+.c3-lista li button[aria-pressed="true"] { background: var(--destaque-suave); }
+.c3-lista li b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.c3-lista li small { display: block; color: var(--texto-suave); font-size: 0.8rem; font-weight: 400; }
+@media print { .c3 { display: none; } }

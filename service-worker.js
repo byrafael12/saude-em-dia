@@ -10,9 +10,10 @@
 // (Controle Financeiro e Receitas, no mesmo endereço github.io, não são afetados).
 // =====================================================================
 
-const CACHE = 'saude-app-8';
+const CACHE = 'saude-app-9';
 const ARQUIVOS = [
   './', 'index.html', 'app.js', 'styles.css', 'manifest.webmanifest', 'lib/supabase.js',
+  'corpo3d.js', 'corpo3d-modelo.js',
   'icones/icone-192.png', 'icones/icone-512.png', 'icones/apple-touch-icon.png'
 ];
 const ESPERA_REDE_MS = 4000;

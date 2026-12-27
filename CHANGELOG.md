@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## Versão 7 (26/12/2026) · Corpo 3D, panturrilha e antebraço
+
+- Aba Academia: cartão **Corpo 3D**, que gira sozinho ou com o dedo. A forma segue as circunferências da avaliação. Modos Medidas (por onde passou a fita), Gordura (dobras) e Músculo (circunferência menos π × dobra). Tocar numa parte mostra o valor.
+- A partir da 2ª avaliação, mostra o que mudou. Só pinta como mudança o que passa do erro normal de quem mede (2,8% na fita; 14% na dobra, com mínimo de 1 mm).
+- Campos novos: antebraço e panturrilha, direita e esquerda (fita), e dobra da panturrilha (pinça). A dobra da panturrilha não entra na soma das 7 nem no % de gordura.
+- Dicas de onde passar a fita e aviso quando a cintura fica maior que o abdômen. O aviso não muda nem impede nada.
+- Lembrete "Pedir ao personal": na Academia, na avaliação nova e no Início a partir de 2 semanas antes da próxima avaliação. Some quando as medidas são registradas.
+- O modelo 3D (282 KB) só é carregado ao abrir a Academia e funciona sem internet. Sem suporte a 3D no aparelho, a lista com os valores aparece no lugar.
+- Créditos do modelo em Ajustes > Sobre e em `CREDITOS-corpo3d.md`.
+- Nada muda no banco, no backup, no Apps Script nem na política de segurança da página.
+
 ## Versão 6 (17/12/2026) · Evolução da Academia e resumo no Relatório (entrega 3 de 3)
 
 - Aba Academia: cartão **Evolução** no topo, com gráfico de linha por data e 5 opções: % de gordura, soma das dobras, massa magra, peso e cintura. Sem faixas de referência (decisão de 17/12/2026).
