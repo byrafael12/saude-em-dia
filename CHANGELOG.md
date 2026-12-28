@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## Versão 10 (28/12/2026) · Treinos: constância e calendário
+
+- **Treinou hoje?** no Início e na Academia: um toque registra Musculação, Corrida ou Outro; outro toque desfaz. Duração e observação são opcionais.
+- **Calendário do mês** e **um quadradinho por dia do ano**, com uma cor por tipo de treino. Tocar num dia que já passou abre o registro daquele dia.
+- **Meta de 3 treinos por semana**, de segunda a domingo, e quantas semanas seguidas na meta. A conta é por semana, para o descanso não zerar a sequência.
+- **Banco:** script `07-treinos.sql`, com a tabela `treinos` e as mesmas regras de segurança. Rodar antes de publicar.
+- **Backup:** os treinos entram no backup do Drive, em "Gerar backup agora" e em "Restaurar backup". Restaurar um backup de antes desta versão não apaga os treinos.
+- Se o app ainda está atualizando os dados quando algo é gravado, a leitura antiga não vale mais. O app aberto desde o dia anterior passa a mostrar o dia certo ao voltar para ele.
+- O Relatório, o PDF, o Apps Script e a política de segurança da página não mudaram.
+
 ## Versão 9 (27/12/2026) · Grupos de músculos no corpo 3D e músculo total em kg
 
 - Corpo 3D: botões de **grupo de músculos** abaixo do desenho, nos modos Gordura e Músculo (peito e costas, braços, antebraços, barriga e cintura, glúteos, coxas, panturrilhas). O grupo acende dos dois lados, as outras partes baixam, o corpo vira para o lado certo e os valores aparecem embaixo. Tocar de novo desmarca.

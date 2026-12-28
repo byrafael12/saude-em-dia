@@ -377,3 +377,52 @@ html, body { overflow-x: hidden; }
 .c3-lista li b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .c3-lista li small { display: block; color: var(--texto-suave); font-size: 0.8rem; font-weight: 400; }
 @media print { .c3 { display: none; } }
+
+/* Versão 10: treinos. Cores conferidas para daltonismo e contraste, no claro e no escuro. */
+:root { --t-m: #008068; --t-c: #b8500f; --t-o: #6a5fb5; --t-tinta: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --t-m: #12a68c; --t-c: #d9703a; --t-o: #8a7fd8; --t-tinta: #0f1513; } }
+.t-cor-m { --t-cor: var(--t-m); }
+.t-cor-c { --t-cor: var(--t-c); }
+.t-cor-o { --t-cor: var(--t-o); }
+.treinos button { font: inherit; color: inherit; cursor: pointer; }
+.treinos button:disabled { cursor: default; }
+.treinos button:focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
+.t-registro { display: grid; gap: 6px; margin: 10px 0; }
+.t-botoes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.t-botao { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 64px; padding: 6px 2px; border: 1px solid var(--borda); border-radius: var(--raio); background: var(--superficie); font-size: 0.9rem; }
+.treinos .t-botao { font-size: 0.9rem; font-weight: 600; }
+.t-botao span { font-size: 1.4rem; line-height: 1.2; }
+.treinos .t-botao[aria-pressed="true"] { background: var(--t-cor); border-color: var(--t-cor); color: var(--t-tinta); }
+.t-botao:disabled { opacity: 0.55; }
+.t-aviso { min-height: 1.5em; }
+.t-aviso.erro { color: var(--perigo); }
+.t-semana { font-size: 1.2rem; color: var(--texto); margin-left: 4px; white-space: nowrap; }
+.t-modos { display: flex; background: var(--fundo); border: 1px solid var(--borda); border-radius: 12px; padding: 3px; margin: 4px 0 8px; }
+.treinos .t-modos button { flex: 1; border: 0; background: none; border-radius: 9px; min-height: 44px; font-size: 0.9rem; color: var(--texto-suave); }
+.treinos .t-modos button[aria-pressed="true"] { background: var(--destaque); color: var(--destaque-texto); font-weight: 600; }
+.t-area { display: grid; gap: 8px; }
+.t-navegar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; text-align: center; }
+.t-navegar button { min-height: 44px; border: 0; background: none; font-size: 1.6rem; line-height: 1; }
+.treinos .t-navegar button { font-size: 1.6rem; color: var(--destaque); }
+.treinos .t-navegar button:disabled { color: var(--borda); }
+.t-grade { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.t-letra { text-align: center; font-size: 0.75rem; color: var(--texto-suave); }
+.t-dia { display: flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 8px; background: var(--fundo); color: var(--texto); font-size: 0.9rem; font-variant-numeric: tabular-nums; text-decoration: none; }
+.t-dia.feito { color: var(--t-tinta); font-weight: 700; }
+.t-dia.futuro { background: none; color: var(--texto-suave); }
+.t-dia.hoje { box-shadow: 0 0 0 2px var(--superficie), 0 0 0 4px var(--texto); }
+.t-ano { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.treinos .t-mes { display: grid; gap: 4px; align-content: start; border: 0; background: none; padding: 0; text-align: left; font-size: 0.8rem; color: var(--texto-suave); }
+.t-mini { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.t-mini i { aspect-ratio: 1; border-radius: 3px; }
+.t-q { background: var(--borda); }
+.t-q.futuro { background: none; box-shadow: inset 0 0 0 1px var(--borda); }
+.t-q.hoje { box-shadow: 0 0 0 1.5px var(--texto); }
+.feito.t-cor-m, .feito.t-cor-c, .feito.t-cor-o, .t-amostra { background: var(--t-cor); }
+.feito.t-cor-mc { background: linear-gradient(135deg, var(--t-m) 50%, var(--t-c) 50%); }
+.feito.t-cor-mo { background: linear-gradient(135deg, var(--t-m) 50%, var(--t-o) 50%); }
+.feito.t-cor-co { background: linear-gradient(135deg, var(--t-c) 50%, var(--t-o) 50%); }
+.feito.t-cor-mco { background: linear-gradient(135deg, var(--t-m) 34%, var(--t-c) 34% 66%, var(--t-o) 66%); }
+.t-legenda { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 0; font-size: 0.85rem; color: var(--texto-suave); }
+.t-legenda span { display: inline-flex; align-items: center; gap: 6px; }
+.t-amostra { width: 12px; height: 12px; border-radius: 3px; }

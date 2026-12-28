@@ -1,9 +1,10 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 9: grupos no corpo 3D e músculo total em kg)
+   Saúde em dia · app.js (versão 10: treinos, constância e calendário)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
-   % de gordura, músculo total, fotos, gráfico de evolução e corpo 3D); remédios e suplementos; compartilhar no WhatsApp;
+   % de gordura, músculo total, fotos, gráfico de evolução e corpo 3D); treinos com
+   calendário e quadradinhos do ano; remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -27,7 +28,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '9';  // Botões de grupo no corpo 3D e músculo total em kg (27/12/2026)
+const VERSAO = '10';  // Treinos: constância e calendário (28/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -50,7 +51,7 @@ const sb = configurado ? window.supabase.createClient(SUPABASE_URL, SUPABASE_CHA
 
 const estado = {
   usuario: null,
-  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, relatorio, salva_em }
+  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, treinos, relatorio, salva_em }
   semConexao: false,    // true = mostrando a cópia do aparelho
   semSessao: false,     // true = sessão vencida; mostra a cópia e pede login
   rascunho: null        // exame em montagem { paginas: [{ blob, url, w, h }], arquivos: [File] }
@@ -104,6 +105,7 @@ const voltar = (destino, texto = '← Voltar') => el('p', { class: 'voltar' }, e
 function erroAmigavel(e) {
   const m = String(e?.message || e || '');
   if (!navigator.onLine || /fetch|network|Failed to fetch|Load failed/i.test(m)) return 'Sem conexão com a internet. Tente de novo quando estiver online.';
+  if (/Could not find the table/i.test(m)) return 'Falta criar a tabela no Supabase: rode o script novo do roteiro de publicação.';
   if (/JWT|token|session/i.test(m)) return 'Sua sessão venceu. Saia e entre de novo.';
   if (/payload too large|exceeded|too large/i.test(m)) return 'Arquivo grande demais (limite de 20 MB).';
   if (/mime|content type/i.test(m)) return 'Tipo de arquivo não aceito. Use PDF, JPG, PNG ou WEBP.';
@@ -196,19 +198,24 @@ async function lerUltimoRelatorio() {
   return data;
 }
 
+let vezAtualizacao = 0;
 async function atualizarDados() {
-  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes, fotos_academia] = await Promise.all([
+  const vez = ++vezAtualizacao;
+  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes, fotos_academia, treinos] = await Promise.all([
     lerTabela('exames', 'data'),
     lerTabela('exame_arquivos', 'ordem', true),
     lerTabela('medidas', 'data'),
     lerTabela('remedios', 'ordem', true),
     lerUltimoRelatorio(),
     lerTabelaOpcional('avaliacoes', 'data'),
-    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true)
+    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true),
+    lerTabelaOpcional('treinos', 'data')
   ]);
+  // Uma leitura mais nova já começou (ex.: treino registrado enquanto o app abria): esta pode estar velha, não vale.
+  if (vez !== vezAtualizacao) return;
   // Mesmo dia: a gravada por último vem primeiro (o banco não garante a ordem dos empates).
   avaliacoes.sort((x, y) => String(y.data).localeCompare(String(x.data)) || String(y.criado_em || '').localeCompare(String(x.criado_em || '')));
-  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
+  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, treinos, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
   estado.semConexao = false;
   await gravarLocal('colecao', { ...estado.dados, usuario_id: estado.usuario.id, email: estado.usuario.email });
   mostrarFaixa();
@@ -289,6 +296,7 @@ function telaInicio() {
       `Última avaliação do personal em ${dataBr(avaliacao.data)} (há ${diasDesde(avaliacao.data)} dias). Hora de uma nova. `,
       el('a', { href: '#/academia/nova' }, 'Registrar avaliação')) : null,
     avaliacao && diasDesde(avaliacao.data) >= DIAS_LEMBRETE_AVALIACAO - DIAS_AVISO_PERSONAL ? cartaoPedidos(avaliacao, true) : null,
+    cartaoTreinoHoje(),
     el('div', { class: 'acoes-grandes' },
       el('a', { class: 'botao principal', href: '#/exame-novo/escanear' }, el('span', { 'aria-hidden': 'true', text: '📷' }), 'Escanear laudo'),
       el('a', { class: 'botao', href: '#/exame-novo/arquivo' }, el('span', { 'aria-hidden': 'true', text: '📄' }), 'Enviar arquivo'),
@@ -1090,6 +1098,7 @@ function telaAcademia(idVer = null) {
     av ? null : el('section', { class: 'cartao' },
       el('h2', { text: 'Nenhuma avaliação ainda' }),
       el('p', { class: 'suave', text: 'Registre a avaliação do personal: peso, circunferências e as 7 dobras cutâneas. O app calcula o % de gordura e as massas gorda e magra.' })),
+    idVer ? null : cartaoTreinos(),
     idVer ? null : cartaoPedidos(ultima),
     cartaoCorpo3D(av, ant, r, ra, proxima),
     !idVer && av ? cartaoEvolucao(proxima) : null,
@@ -1101,6 +1110,247 @@ function telaAcademia(idVer = null) {
       el('a', { href: '#/medidas' }, 'Histórico ›')),
     el('p', { class: 'suave', text: 'Método: 7 dobras de Jackson e Pollock (1978) e fórmula de Siri. É uma estimativa (erro em torno de 3 pontos de %); vale mais a tendência, com o mesmo avaliador. Não substitui avaliação profissional.' })
   );
+}
+
+// ---------------------------------------------------------------------
+// Treinos: constância e calendário (versão 10, 28/12/2026)
+// Um toque registra o tipo de treino no dia; outro toque desfaz. A meta
+// é por semana (segunda a domingo), não por dia: descansar não zera a
+// sequência. O app guarda 1 treino de cada tipo por dia.
+// ---------------------------------------------------------------------
+const TIPOS_TREINO = [['musculacao', 'Musculação', '🏋️'], ['corrida', 'Corrida', '🏃'], ['outro', 'Outro', '🤸']];
+const META_TREINOS_SEMANA = 3;               // treinos de qualquer tipo
+const ANO_MINIMO_TREINOS = 2020;             // até onde o calendário volta
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const vistaTreinos = { modo: 'mes', mes: null };   // mes 'AAAA-MM'; null = mês atual
+let diaDaTela = hojeIso();                   // dia em que a tela foi desenhada (ver "visibilitychange")
+
+/** Cópia antiga do aparelho pode não ter a lista. */
+const treinosDe = () => estado.dados?.treinos || [];
+const nomeTipoTreino = (tipo) => TIPOS_TREINO.find(([k]) => k === tipo)?.[1] || 'Outro';
+const plural = (n, um, muitos) => `${n} ${n === 1 ? um : muitos}`;
+const doisDigitos = (n) => String(n).padStart(2, '0');
+const diasNoMes = (ano, mes) => new Date(ano, mes, 0).getDate();                     // mes de 1 a 12
+const vaziosAntes = (ano, mes) => (new Date(ano, mes - 1, 1).getDay() + 6) % 7;      // a semana começa na segunda
+
+/** Data AAAA-MM-DD que existe no calendário (31/02 não passa). */
+function diaValido(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return false;
+  const [a, m, d] = iso.split('-').map(Number);
+  return m >= 1 && m <= 12 && d >= 1 && d <= diasNoMes(a, m);
+}
+
+/** Data -> tipos feitos no dia. Repetição do mesmo tipo (ex.: dois aparelhos) conta uma vez só. */
+function treinosPorDia() {
+  const dias = new Map();
+  for (const t of treinosDe()) {
+    if (!dias.has(t.data)) dias.set(t.data, new Set());
+    dias.get(t.data).add(t.tipo);
+  }
+  return dias;
+}
+const segundaDaSemana = (iso) => somarDias(iso, -((new Date(iso + 'T12:00:00').getDay() + 6) % 7));
+
+/** Treinos desta semana e quantas semanas seguidas bateram a meta. A semana atual só entra depois de cumprida. */
+function resumoSemanas(hoje = hojeIso()) {
+  const porSemana = new Map();
+  for (const [data, tipos] of treinosPorDia()) {
+    const s = segundaDaSemana(data);
+    porSemana.set(s, (porSemana.get(s) || 0) + tipos.size);
+  }
+  const atual = segundaDaSemana(hoje), feitos = porSemana.get(atual) || 0;
+  let seguidas = 0;
+  for (let s = feitos >= META_TREINOS_SEMANA ? atual : somarDias(atual, -7); (porSemana.get(s) || 0) >= META_TREINOS_SEMANA; s = somarDias(s, -7)) seguidas++;
+  return { feitos, seguidas };
+}
+function fraseSemana({ feitos, seguidas }) {
+  const falta = META_TREINOS_SEMANA - feitos;
+  return (falta > 0 ? `${falta === 1 ? 'Falta 1 treino' : `Faltam ${falta} treinos`} para a meta da semana.` : 'Meta da semana cumprida.') +
+    (seguidas ? ` ${plural(seguidas, 'semana seguida', 'semanas seguidas')} na meta.` : '');
+}
+
+/** Três botões do dia. "dia" vazio vale hoje, na hora do toque. "aoMudar" redesenha o que estiver em volta. */
+function botoesTreino(dia, aoMudar) {
+  const caixa = el('div', { class: 't-botoes', role: 'group', 'aria-label': dia ? `Treinos de ${dataBr(dia)}` : 'Treinos de hoje' });
+  const aviso = el('p', { class: 'suave sem-margem t-aviso', role: 'status' });
+  let salvando = false;
+  const doDia = (data) => treinosDe().filter(t => t.data === data);
+
+  function desenhar(texto = '') {
+    const data = dia || hojeIso(), feitos = doDia(data);
+    caixa.replaceChildren(...TIPOS_TREINO.map(([tipo, nome, icone]) => el('button', { type: 'button', class: `t-botao t-cor-${tipo[0]}`,
+      'aria-pressed': String(feitos.some(t => t.tipo === tipo)), onclick: () => tocar(tipo) }, el('span', { 'aria-hidden': 'true', text: icone }), nome)));
+    trocarFilhos(aviso, texto || (feitos.length ? 'Registrado.' : dia ? 'Toque para registrar neste dia.' : 'Um toque registra.'),
+      feitos.length && !dia ? [' ', el('a', { href: `#/treino/${data}` }, 'Duração e observação')] : null);
+  }
+
+  async function tocar(tipo) {
+    if (salvando || precisaInternet()) return;
+    const data = dia || hojeIso(), nome = nomeTipoTreino(tipo), jaFeitos = doDia(data).filter(t => t.tipo === tipo);
+    if (jaFeitos.some(t => t.duracao_min || t.observacoes) &&
+      !confirm(`Apagar o treino de ${dataBr(data)} (${nome}), com a duração e a observação?`)) return;
+    salvando = true;
+    for (const b of caixa.children) b.disabled = true;
+    aviso.textContent = 'Salvando…';
+    let erro = null;
+    try {
+      await comLimite(jaFeitos.length ? apagarTreino(data, tipo) : gravarTreino(data, tipo), 20000);
+      await recarregar();
+    } catch (e) { erro = erroAmigavel(e); }
+    salvando = false;
+    if (!caixa.isConnected) {   // a tela foi redesenhada enquanto salvava
+      if (erro) alert(erro); else if (!document.querySelector('form')) rotear();
+      return;
+    }
+    desenhar(erro || (jaFeitos.length ? `${nome}: registro desfeito.` : tipo === 'outro' ? 'Outro treino registrado ✓' : `${nome} registrada ✓`));
+    caixa.children[TIPOS_TREINO.findIndex(([k]) => k === tipo)].focus({ preventScroll: true });   // os botões são refeitos: quem usa teclado continua no mesmo lugar
+    aviso.classList.toggle('erro', !!erro);
+    if (!erro) aoMudar?.();
+  }
+  desenhar();
+  return el('div', { class: 't-registro' }, caixa, aviso);
+}
+async function gravarTreino(data, tipo) {
+  // A cópia do aparelho pode estar velha: confere no banco antes, para não repetir.
+  const { data: jaTem, error } = await sb.from('treinos').select('id').eq('data', data).eq('tipo', tipo);
+  if (error) throw error;
+  if (jaTem.length) return;
+  const { error: e2 } = await sb.from('treinos').insert({ data, tipo });
+  if (e2) throw e2;
+}
+async function apagarTreino(data, tipo) {
+  const { error } = await sb.from('treinos').delete().eq('data', data).eq('tipo', tipo);
+  if (error) throw error;
+}
+
+/** Início: registrar o treino do dia. */
+function cartaoTreinoHoje() {
+  const semana = el('p', { class: 'suave sem-margem' });
+  const desenhar = () => trocarFilhos(semana, `Esta semana: ${resumoSemanas().feitos} de ${META_TREINOS_SEMANA}. `, el('a', { href: '#/academia' }, 'Ver calendário'));
+  desenhar();
+  return el('section', { class: 'cartao treinos' }, el('h2', { text: 'Treinou hoje?' }), botoesTreino(null, desenhar), semana);
+}
+
+/** Academia: registro, meta da semana, calendário do mês e quadradinhos do ano. */
+function cartaoTreinos() {
+  const contagem = el('b', { class: 't-semana' }), frase = el('p', { class: 'suave sem-margem' });
+  const area = el('div', { class: 't-area' });
+  const modos = [['mes', 'Mês'], ['ano', 'Ano']].map(([k, nome]) => el('button', { type: 'button', 'data-modo': k,
+    onclick: () => { vistaTreinos.modo = k; desenhar(); } }, nome));
+  function desenhar() {
+    const r = resumoSemanas(), mesAtual = hojeIso().slice(0, 7);
+    contagem.textContent = `${r.feitos} de ${META_TREINOS_SEMANA}`;
+    frase.textContent = fraseSemana(r);
+    for (const b of modos) b.setAttribute('aria-pressed', String(b.dataset.modo === vistaTreinos.modo));
+    const mes = vistaTreinos.mes && vistaTreinos.mes < mesAtual ? vistaTreinos.mes : mesAtual;
+    const irPara = (novo, modo = vistaTreinos.modo) => { vistaTreinos.mes = novo >= mesAtual ? null : novo; vistaTreinos.modo = modo; desenhar(); };
+    trocarFilhos(area, vistaTreinos.modo === 'ano' ? anoTreinos(mes, irPara) : mesTreinos(mes, irPara));
+  }
+  desenhar();
+  return el('section', { class: 'cartao treinos' },
+    el('div', { class: 'titulo-linha' }, el('h2', { text: 'Treinos' }), el('span', { class: 'suave' }, 'Esta semana ', contagem)),
+    frase, botoesTreino(null, desenhar),
+    el('div', { class: 't-modos', role: 'group', 'aria-label': 'Ver treinos por mês ou por ano' }, modos), area,
+    el('p', { class: 't-legenda' }, TIPOS_TREINO.map(([tipo, nome]) => el('span', {}, el('i', { class: `t-amostra t-cor-${tipo[0]}`, 'aria-hidden': 'true' }), nome))));
+}
+/** Cor do dia: uma por tipo; com mais de um tipo, o quadrado é dividido (m = musculação, c = corrida, o = outro). */
+const corDoDia = (tipos) => (tipos?.size ? ' feito t-cor-' + TIPOS_TREINO.filter(([k]) => tipos.has(k)).map(([k]) => k[0]).join('') : '');
+const nomesDoDia = (tipos) => (tipos?.size ? TIPOS_TREINO.filter(([k]) => tipos.has(k)).map(([, n]) => n).join(' e ') : 'sem treino');
+
+function navegacaoTreinos(titulo, antes, depois, rotulos) {
+  return el('div', { class: 't-navegar' },
+    el('button', { type: 'button', 'aria-label': rotulos[0], disabled: !antes, onclick: antes }, '‹'),
+    el('b', { role: 'status', text: titulo }),
+    el('button', { type: 'button', 'aria-label': rotulos[1], disabled: !depois, onclick: depois }, '›'));
+}
+function mesTreinos(mes, irPara) {
+  const [ano, m] = mes.split('-').map(Number), hoje = hojeIso(), dias = treinosPorDia();
+  const vizinho = (n) => { const d = new Date(ano, m - 1 + n, 1); return `${d.getFullYear()}-${doisDigitos(d.getMonth() + 1)}`; };
+  let total = 0;
+  const casas = Array.from({ length: diasNoMes(ano, m) }, (_, i) => {
+    const iso = `${mes}-${doisDigitos(i + 1)}`, tipos = dias.get(iso);
+    total += tipos?.size || 0;
+    if (iso > hoje) return el('span', { class: 't-dia futuro', text: String(i + 1) });
+    return el('a', { class: 't-dia' + corDoDia(tipos) + (iso === hoje ? ' hoje' : ''), href: `#/treino/${iso}`,
+      'aria-label': `${i + 1} de ${MESES[m - 1].toLowerCase()}: ${nomesDoDia(tipos)}`, 'aria-current': iso === hoje ? 'date' : null }, String(i + 1));
+  });
+  return [
+    navegacaoTreinos(`${MESES[m - 1]} de ${ano}`, ano > ANO_MINIMO_TREINOS || m > 1 ? () => irPara(vizinho(-1)) : null,
+      mes < hoje.slice(0, 7) ? () => irPara(vizinho(1)) : null, ['Mês anterior', 'Próximo mês']),
+    el('div', { class: 't-grade' }, ['S', 'T', 'Q', 'Q', 'S', 'S', 'D'].map(x => el('span', { class: 't-letra', 'aria-hidden': 'true', text: x })),
+      Array.from({ length: vaziosAntes(ano, m) }, () => el('span')), casas),
+    el('p', { class: 'suave sem-margem', text: `${total ? plural(total, 'treino', 'treinos') : 'Nenhum treino'} no mês. Toque num dia para registrar ou corrigir.` })];
+}
+function anoTreinos(mesVisto, irPara) {
+  const ano = Number(mesVisto.slice(0, 4)), hoje = hojeIso(), anoAtual = Number(hoje.slice(0, 4)), dias = treinosPorDia();
+  const porTipo = Object.fromEntries(TIPOS_TREINO.map(([k]) => [k, 0]));
+  let ativos = 0;
+  const blocos = MESES.map((nome, i) => {
+    const mes = `${ano}-${doisDigitos(i + 1)}`;
+    let noMes = 0;
+    const quadrados = Array.from({ length: diasNoMes(ano, i + 1) }, (_, d) => {
+      const iso = `${mes}-${doisDigitos(d + 1)}`, tipos = dias.get(iso);
+      if (tipos?.size) { noMes++; for (const t of tipos) porTipo[t]++; }
+      return el('i', { class: 't-q' + corDoDia(tipos) + (iso > hoje ? ' futuro' : '') + (iso === hoje ? ' hoje' : '') });
+    });
+    ativos += noMes;
+    return el('button', { type: 'button', class: 't-mes', disabled: mes > hoje.slice(0, 7), onclick: () => irPara(mes, 'mes'),
+      'aria-label': `${nome}: ${noMes ? plural(noMes, 'dia', 'dias') + ' com treino' : 'sem treino'}` },
+      el('span', { text: nome.slice(0, 3).toLowerCase() }),
+      el('span', { class: 't-mini', 'aria-hidden': 'true' }, Array.from({ length: vaziosAntes(ano, i + 1) }, () => el('i')), quadrados));
+  });
+  const partes = TIPOS_TREINO.filter(([k]) => porTipo[k]).map(([k, nome]) => `${nome.toLowerCase()} ${porTipo[k]}`);
+  return [
+    navegacaoTreinos(String(ano), ano > ANO_MINIMO_TREINOS ? () => irPara(`${ano - 1}-12`) : null,
+      ano < anoAtual ? () => irPara(`${ano + 1}-12`) : null, ['Ano anterior', 'Próximo ano']),
+    el('div', { class: 't-ano' }, blocos),
+    el('p', { class: 'suave sem-margem', text: ativos ? `${plural(ativos, 'dia', 'dias')} com treino: ${partes.join(', ')}. Toque num mês para abrir.` : 'Nenhum treino neste ano. Toque num mês para abrir.' })];
+}
+
+/** Um dia: registrar, desfazer e, se quiser, pôr duração e observação. */
+function telaTreino(dia) {
+  if (!diaValido(dia) || dia > hojeIso() || Number(dia.slice(0, 4)) < ANO_MINIMO_TREINOS) {
+    return mostrar(voltar('#/academia'), el('p', { class: 'aviso', text: diaValido(dia) && dia > hojeIso() ? 'Esse dia ainda não chegou.' : 'Data inválida.' }));
+  }
+  const semana = new Date(dia + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long' });
+  const area = el('div');
+  const digitado = new Map();   // o que foi digitado e ainda não foi salvo continua ao registrar outro tipo
+
+  function cartaoDetalhe(t) {
+    const id = `t-${t.tipo}`, guardado = digitado.get(t.id);
+    const campoMin = el('input', { id: id + '-min', type: 'text', inputmode: 'numeric', maxlength: 10, placeholder: 'Ex.: 60', value: guardado?.min ?? (t.duracao_min || '') });
+    const campoObs = el('input', { id: id + '-obs', type: 'text', maxlength: 500, placeholder: 'Opcional (ex.: pernas; 5 km)', value: guardado?.obs ?? (t.observacoes || '') });
+    const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar'), situacao = el('p', { class: 'suave sem-margem', role: 'status' });
+    const form = el('form', { novalidate: true, class: 'cartao' }, el('h2', { text: nomeTipoTreino(t.tipo) }),
+      el('div', { class: 'campo' }, el('label', { for: id + '-min', text: 'Duração (minutos)' }), campoMin),
+      el('div', { class: 'campo' }, el('label', { for: id + '-obs', text: 'Observação' }), campoObs),
+      el('div', { class: 'acoes topo-0' }, botao), situacao);
+    form.addEventListener('input', () => { digitado.set(t.id, { min: campoMin.value, obs: campoObs.value }); situacao.textContent = ''; });
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const min = lerNumero(campoMin.value);
+      if ((campoMin.value.trim() && min === null) || (min !== null && (!Number.isInteger(min) || min < 1 || min > 600))) return alert('Duração inválida. Use minutos inteiros, de 1 a 600.');
+      if (precisaInternet()) return;
+      botao.disabled = true; situacao.textContent = 'Salvando…';
+      try {
+        const { error } = await comLimite(sb.from('treinos').update({ duracao_min: min, observacoes: campoObs.value.trim() || null }).eq('id', t.id), 20000);
+        if (error) throw error;
+        digitado.delete(t.id);
+        await recarregar();
+        situacao.textContent = 'Salvo ✓';
+      } catch (e) { situacao.textContent = ''; alert(erroAmigavel(e)); }
+      botao.disabled = false;
+    });
+    return form;
+  }
+  function desenhar() {
+    const doDia = treinosDe().filter(t => t.data === dia);
+    trocarFilhos(area, TIPOS_TREINO.flatMap(([k]) => doDia.filter(t => t.tipo === k).slice(0, 1)).map(cartaoDetalhe));
+  }
+  desenhar();
+  mostrar(voltar('#/academia', '← Academia'),
+    el('h1', { text: `${semana[0].toUpperCase()}${semana.slice(1)}, ${dataBr(dia)}` }),
+    el('section', { class: 'cartao treinos' }, el('h2', { text: 'O que você treinou?' }), botoesTreino(dia, desenhar)), area);
 }
 
 // ---------------------------------------------------------------------
@@ -1802,29 +2052,30 @@ const COLUNAS_RESTAURO = {
   remedios: ['id', ...CAMPOS_REMEDIO, 'criado_em', 'atualizado_em'],
   relatorios: ['id', 'atualizado_em', 'conteudo', 'criado_em'],
   avaliacoes: ['id', 'data', 'avaliador', 'idade_anos', 'peso_kg', 'circunferencias', 'dobras', 'observacoes', 'criado_em', 'atualizado_em'],
-  avaliacao_fotos: ['id', 'avaliacao_id', 'posicao', 'nome', 'tipo', 'bytes', 'criado_em']
+  avaliacao_fotos: ['id', 'avaliacao_id', 'posicao', 'nome', 'tipo', 'bytes', 'criado_em'],
+  treinos: ['id', 'data', 'tipo', 'duracao_min', 'observacoes', 'criado_em', 'atualizado_em']
 };
 /** Tabelas de arquivos: cada linha precisa do arquivo escolhido do Drive. */
 const PAI_ARQUIVO = { exame_arquivos: ['exame_id', 'exames'], avaliacao_fotos: ['avaliacao_id', 'avaliacoes'] };
 const TABELAS_RESTAURO = Object.keys(COLUNAS_RESTAURO);
-const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal', avaliacao_fotos: 'Fotos da academia' };
+const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal', avaliacao_fotos: 'Fotos da academia', treinos: 'Treinos' };
 const ID_SEGURO = /^[0-9A-Za-z-]{1,64}$/;   // uuid; impede caminhos estranhos no Storage
 const SEM_DATAS = new Set(['criado_em', 'atualizado_em']);
 
 /** Lê todas as linhas atuais do servidor, no mesmo formato do backup do Drive. */
 async function lerTudo() {
-  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos] = await Promise.all([
+  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos, treinos] = await Promise.all([
     lerTabela('exames', 'data', true), lerTabela('exame_arquivos', 'ordem', true), lerTabela('medidas', 'data', true),
     lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true), lerTabelaOpcional('avaliacoes', 'data', true),
-    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true)]);
-  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos };
+    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true), lerTabelaOpcional('treinos', 'data', true)]);
+  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos, treinos };
 }
 
 /** Confere e organiza o conteúdo do arquivo de backup. */
 function lerArquivoBackup(obj) {
   if (obj?.app !== 'saude-em-dia' || obj?.versao_backup !== 1) throw new Error('formato');
   const lista = (k) => (Array.isArray(obj[k]) ? obj[k] : []).filter(x => x && typeof x === 'object' && ID_SEGURO.test(String(x.id || '')));
-  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes'), avaliacao_fotos: lista('avaliacao_fotos') };
+  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes'), avaliacao_fotos: lista('avaliacao_fotos'), treinos: lista('treinos') };
   // Arquivo antigo do botão "Gerar backup agora" (só o relatório mais recente).
   if (!Array.isArray(obj.relatorios) && obj.relatorio && ID_SEGURO.test(String(obj.relatorio.id || ''))) b.relatorios = [obj.relatorio];
   const idsExames = new Set(b.exames.map(e => e.id));
@@ -1832,6 +2083,9 @@ function lerArquivoBackup(obj) {
   const idsAval = new Set(b.avaliacoes.map(a => a.id));
   b.avaliacao_fotos = b.avaliacao_fotos.filter(f => idsAval.has(f.avaliacao_id) && ID_SEGURO.test(String(f.avaliacao_id)) && TIPOS_FOTO.includes(f.tipo) &&
     POSICOES_FOTO.some(([k]) => k === f.posicao) && Number(f.bytes) > 0 && String(f.nome || '').trim());
+  b.treinos = b.treinos.filter(t => diaValido(t.data) && TIPOS_TREINO.some(([k]) => k === t.tipo));
+  // Backup de antes da versão 10 não tem a lista: isso não quer dizer "nenhum treino", então nada é apagado.
+  b.semTreinos = !Array.isArray(obj.treinos);
   if (!TABELAS_RESTAURO.some(t => b[t].length)) throw new Error('vazio');
   return b;
 }
@@ -1849,7 +2103,8 @@ const EQUIVALENTE = {
   medidas: (m) => String(m.data),
   remedios: (r) => textoChave(r.nome),
   relatorios: (r) => `${r.atualizado_em}|${JSON.stringify(r.conteudo)}`,
-  avaliacoes: (a) => String(a.data)
+  avaliacoes: (a) => String(a.data),
+  treinos: (t) => `${t.data}|${t.tipo}`
 };
 
 /** O que vai acontecer em cada tabela. */
@@ -1876,6 +2131,7 @@ function planejarRestauro(b, atual, modo) {
     const noBackup = new Set(b[t].map(x => x.id));
     p.apagar[t] = modo === 'substituir' ? atual[t].filter(x => !noBackup.has(x.id)) : [];
   }
+  if (b.semTreinos) p.apagar.treinos = [];
   // Laudos de exames que serão apagados saem junto com o exame.
   const exApagados = new Set(p.apagar.exames.map(e => e.id));
   p.laudosDeExamesApagados = atual.exame_arquivos.filter(a => exApagados.has(a.exame_id));
@@ -1964,7 +2220,7 @@ async function restaurarFoto(f, arquivo) {
 /** Executa o plano. Primeiro grava, por último apaga (se parar no meio, nada some). */
 async function executarRestauro(plano, mapaLaudos, avisar) {
   const feito = { inseridos: 0, atualizados: 0, apagados: 0, laudos: 0, faltaram: [] };
-  for (const t of ['exames', 'medidas', 'remedios', 'relatorios', 'avaliacoes']) {
+  for (const t of ['exames', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'treinos']) {
     if (plano.inserir[t].length) { avisar(`${NOMES_TABELA[t]}: gravando ${plano.inserir[t].length}…`); await inserirLinhas(t, plano.inserir[t]); feito.inseridos += plano.inserir[t].length; }
     if (plano.atualizar[t].length) { avisar(`${NOMES_TABELA[t]}: atualizando ${plano.atualizar[t].length}…`); await atualizarLinhas(t, plano.atualizar[t]); feito.atualizados += plano.atualizar[t].length; }
   }
@@ -2006,7 +2262,7 @@ async function executarRestauro(plano, mapaLaudos, avisar) {
     feito.apagados += plano.apagar.avaliacao_fotos.length;
   }
   if (plano.apagar.avaliacoes.length) await apagarArquivosStorage(plano.fotosDeAvaliacoesApagadas);
-  for (const t of ['medidas', 'remedios', 'relatorios', 'avaliacoes']) {
+  for (const t of ['medidas', 'remedios', 'relatorios', 'avaliacoes', 'treinos']) {
     if (plano.apagar[t].length) { await apagarLinhas(t, plano.apagar[t]); feito.apagados += plano.apagar[t].length; }
   }
   return feito;
@@ -2021,7 +2277,8 @@ const ROTULO = {
   exames: rotuloExame, exame_arquivos: (a) => a.nome, medidas: (m) => `medição de ${dataBr(m.data)}`,
   remedios: (r) => r.nome, relatorios: (r) => `relatório de ${dataBr(r.atualizado_em)}`,
   avaliacoes: (a) => `avaliação de ${dataBr(a.data)}`,
-  avaliacao_fotos: (f) => f.nome
+  avaliacao_fotos: (f) => f.nome,
+  treinos: (t) => `treino de ${dataBr(t.data)} (${nomeTipoTreino(t.tipo)})`
 };
 
 function telaRestaurar() {
@@ -2060,7 +2317,8 @@ function telaRestaurar() {
     } catch (e) { situacao.className = 'erro'; situacao.textContent = erroAmigavel(e); return; }
     const b = r.backup;
     situacao.textContent = `Backup de ${b.gerado_em ? new Date(b.gerado_em).toLocaleString('pt-BR') : 'data desconhecida'}: ` +
-      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios, ${b.avaliacoes.length} avaliações, ${b.avaliacao_fotos.length} fotos da academia.`;
+      `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios, ${b.avaliacoes.length} avaliações, ${b.avaliacao_fotos.length} fotos da academia` +
+      (b.semTreinos ? '. Este backup é de antes da versão 10 e não tem treinos: os que estão no app não mudam.' : `, ${b.treinos.length} treinos.`);
     cartaoLaudos.hidden = false; cartaoModo.hidden = false; cartaoFim.hidden = true;
     desenhar();
   }
@@ -2098,7 +2356,7 @@ function telaRestaurar() {
       if (apagar) partes.push(`${apagar} a APAGAR`);
       return el('li', { text: `${NOMES_TABELA[t]}: ${partes.join(', ') || 'nada'}` });
     });
-    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'avaliacao_fotos'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
+    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'avaliacao_fotos', 'treinos'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
     const nada = TABELAS_RESTAURO.every(t => !plano.atualizar[t].length && !plano.apagar[t].length && (PAI_ARQUIVO[t] ? !plano.inserir[t].some(x => mapa.has(x.id)) : !plano.inserir[t].length));
     trocarFilhos(resumo, 
       el('ul', {}, linhas),
@@ -2791,7 +3049,7 @@ function telaAjustes() {
     const d = estado.dados;
     const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(),
       exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios,
-      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [], avaliacao_fotos: d.fotos_academia || [] }, null, 2);
+      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [], avaliacao_fotos: d.fotos_academia || [], treinos: d.treinos }, null, 2);
     await entregarArquivo(new Blob([conteudo], { type: 'application/json' }), `backup-saude-em-dia-${hojeIso()}.json`);
     ev.target.textContent = 'Backup gerado ✓';
   }
@@ -2835,6 +3093,7 @@ function marcarRodape(rota) {
 }
 
 async function rotear() {
+  diaDaTela = hojeIso();
   if (!estado.usuario) return telaLogin();
   if (!estado.dados) return mensagem('Carregando…');
   topo.hidden = false; rodape.hidden = false;
@@ -2845,7 +3104,7 @@ async function rotear() {
     if (!confirm('Sair sem salvar? As páginas escaneadas serão descartadas.')) { history.back(); return; }
   }
   if (a !== 'exame-novo' && a !== 'exame-editar') limparRascunho();
-  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
+  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', treino: 'academia', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
   try {
     if (a === 'exames') return telaExames();
     if (a === 'exame' && b) return await telaExame(b);
@@ -2860,6 +3119,7 @@ async function rotear() {
     if (a === 'academia' && b === 'foto' && c) return telaFoto(c);
     if (a === 'academia' && b === 'comparar') return telaComparar(c, d, e);
     if (a === 'academia') return telaAcademia();
+    if (a === 'treino' && b) return telaTreino(b);
     if (a === 'remedios') return telaRemedios();
     if (a === 'relatorio') return telaRelatorio(b);
     if (a === 'remedio' && b) return telaFormularioRemedio(b);
@@ -2913,6 +3173,10 @@ async function iniciar() {
 
   window.addEventListener('hashchange', rotear);
   window.addEventListener('online', tentarReconectar);
+  // App aberto desde ontem: ao voltar para ele, a tela passa a valer para hoje.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && estado.dados && diaDaTela !== hojeIso() && !estado.rascunho && !document.querySelector('form')) rotear();
+  });
   window.addEventListener('offline', () => { if (estado.dados) { estado.semConexao = true; mostrarFaixa(); } });
 
   if (!sessao && voltouComCodigo && !erroLogin) {
