@@ -426,3 +426,28 @@ html, body { overflow-x: hidden; }
 .t-legenda { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 0; font-size: 0.85rem; color: var(--texto-suave); }
 .t-legenda span { display: inline-flex; align-items: center; gap: 6px; }
 .t-amostra { width: 12px; height: 12px; border-radius: 3px; }
+
+/* Versão 11: relógio (passos, sono e batimentos por dia). */
+.r-colar { display: grid; gap: 6px; margin: 12px 0 8px; }
+.r-aviso:empty { display: none; }
+.r-aviso.erro, .relogio .erro { color: var(--perigo); }
+.r-caixa textarea { width: 100%; font: inherit; }
+.relogio .resumo { grid-template-columns: auto auto auto; }
+.relogio .resumo b { font-size: 1.1rem; white-space: nowrap; }
+@media (max-width: 360px) { .relogio .resumo div { padding: 8px; } .relogio .resumo b { font-size: 1rem; } }
+.r-grafico { display: block; width: 100%; height: auto; margin: 4px 0 8px; }
+.r-grafico text { text-anchor: middle; font-size: 10px; fill: var(--texto-suave); font-variant-numeric: tabular-nums; }
+.r-grafico .r-valor { font-size: 11px; font-weight: 600; fill: var(--texto); }
+.r-grafico .hoje { font-weight: 700; fill: var(--texto); }
+.r-base { stroke: var(--borda); stroke-width: 1; }
+.r-coluna { fill: var(--destaque); }
+.r-alvo { fill: transparent; }
+.r-grafico a:hover .r-alvo { fill: var(--destaque-suave); }
+.r-grafico a:focus-visible { outline: none; }
+.r-grafico a:focus-visible .r-alvo { fill: var(--destaque-suave); stroke: var(--destaque); stroke-width: 2; }
+.r-tabela { margin: 0 0 10px; font-variant-numeric: tabular-nums; }
+.r-tabela th, .r-tabela td { padding: 10px 4px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--borda); }
+.r-tabela th:first-child { text-align: left; font-weight: 400; }
+@media (max-width: 360px) { .r-tabela { font-size: 0.82rem; } .r-tabela th, .r-tabela td { padding: 11px 2px; } }
+.r-tabela thead th { font-weight: 600; color: var(--texto-suave); }
+.r-regras { margin: 0 0 10px; padding-left: 20px; }

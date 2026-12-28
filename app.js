@@ -1,10 +1,11 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 10: treinos, constância e calendário)
+   Saúde em dia · app.js (versão 11: dados do relógio)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
    % de gordura, músculo total, fotos, gráfico de evolução e corpo 3D); treinos com
-   calendário e quadradinhos do ano; remédios e suplementos; compartilhar no WhatsApp;
+   calendário e quadradinhos do ano; passos, sono e batimentos do relógio, por
+   dia; remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -28,7 +29,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '10';  // Treinos: constância e calendário (28/12/2026)
+const VERSAO = '11';  // Relógio: passos, sono e batimentos (28/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -51,7 +52,7 @@ const sb = configurado ? window.supabase.createClient(SUPABASE_URL, SUPABASE_CHA
 
 const estado = {
   usuario: null,
-  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, treinos, relatorio, salva_em }
+  dados: null,          // { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, treinos, relogio, relatorio, salva_em }
   semConexao: false,    // true = mostrando a cópia do aparelho
   semSessao: false,     // true = sessão vencida; mostra a cópia e pede login
   rascunho: null        // exame em montagem { paginas: [{ blob, url, w, h }], arquivos: [File] }
@@ -181,9 +182,20 @@ async function lerTabela(tabela, ordem, asc = false) {
   return data;
 }
 
+/** O Supabase entrega no máximo 1.000 linhas por pedido. Tabela que cresce todo dia é lida em partes. */
+async function lerTabelaToda(tabela, ordem, asc = false) {
+  const tudo = [];
+  for (;;) {
+    const { data, error } = await sb.from(tabela).select('*').order(ordem, { ascending: asc }).order('id').range(tudo.length, tudo.length + 999);
+    if (error) throw error;
+    tudo.push(...data);
+    if (data.length < 1000) return tudo;
+  }
+}
+
 /** Tabela criada depois (ex.: avaliacoes, script 05): se ainda não existir no banco, devolve lista vazia. */
-async function lerTabelaOpcional(tabela, ordem, asc = false) {
-  try { return await lerTabela(tabela, ordem, asc); }
+async function lerTabelaOpcional(tabela, ordem, asc = false, ler = lerTabela) {
+  try { return await ler(tabela, ordem, asc); }
   catch (e) {
     if (/PGRST205|42P01|does not exist|Could not find the table/i.test(String(e?.code || '') + ' ' + String(e?.message || ''))) return [];
     throw e;
@@ -201,7 +213,7 @@ async function lerUltimoRelatorio() {
 let vezAtualizacao = 0;
 async function atualizarDados() {
   const vez = ++vezAtualizacao;
-  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes, fotos_academia, treinos] = await Promise.all([
+  const [exames, arquivos, medidas, remedios, relatorios, avaliacoes, fotos_academia, treinos, relogio] = await Promise.all([
     lerTabela('exames', 'data'),
     lerTabela('exame_arquivos', 'ordem', true),
     lerTabela('medidas', 'data'),
@@ -209,13 +221,14 @@ async function atualizarDados() {
     lerUltimoRelatorio(),
     lerTabelaOpcional('avaliacoes', 'data'),
     lerTabelaOpcional('avaliacao_fotos', 'criado_em', true),
-    lerTabelaOpcional('treinos', 'data')
+    lerTabelaOpcional('treinos', 'data'),
+    lerTabelaOpcional('relogio', 'data', false, lerTabelaToda)
   ]);
   // Uma leitura mais nova já começou (ex.: treino registrado enquanto o app abria): esta pode estar velha, não vale.
   if (vez !== vezAtualizacao) return;
   // Mesmo dia: a gravada por último vem primeiro (o banco não garante a ordem dos empates).
   avaliacoes.sort((x, y) => String(y.data).localeCompare(String(x.data)) || String(y.criado_em || '').localeCompare(String(x.criado_em || '')));
-  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, treinos, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
+  estado.dados = { exames, arquivos, medidas, remedios, avaliacoes, fotos_academia, treinos, relogio, relatorio: relatorios[0] || null, salva_em: new Date().toISOString() };
   estado.semConexao = false;
   await gravarLocal('colecao', { ...estado.dados, usuario_id: estado.usuario.id, email: estado.usuario.email });
   mostrarFaixa();
@@ -297,6 +310,7 @@ function telaInicio() {
       el('a', { href: '#/academia/nova' }, 'Registrar avaliação')) : null,
     avaliacao && diasDesde(avaliacao.data) >= DIAS_LEMBRETE_AVALIACAO - DIAS_AVISO_PERSONAL ? cartaoPedidos(avaliacao, true) : null,
     cartaoTreinoHoje(),
+    cartaoRelogio(true),
     el('div', { class: 'acoes-grandes' },
       el('a', { class: 'botao principal', href: '#/exame-novo/escanear' }, el('span', { 'aria-hidden': 'true', text: '📷' }), 'Escanear laudo'),
       el('a', { class: 'botao', href: '#/exame-novo/arquivo' }, el('span', { 'aria-hidden': 'true', text: '📄' }), 'Enviar arquivo'),
@@ -1354,6 +1368,477 @@ function telaTreino(dia) {
 }
 
 // ---------------------------------------------------------------------
+// Relógio: passos, sono e batimentos por dia (versão 11, 28/12/2026)
+// O navegador não lê o app Saúde do iPhone. Os dados entram de 2 jeitos:
+//   colar    = o Atalho "Dados do relógio" copia o resumo do dia como
+//              texto, e um toque cola aqui;
+//   importar = o arquivo que o app Saúde exporta (ZIP). Ele é lido neste
+//              aparelho, aos pedaços; só o resumo de cada dia vai ao banco.
+// Uma linha por dia. O que foi corrigido à mão não é trocado pela importação.
+// ---------------------------------------------------------------------
+const LIMITES_RELOGIO = { passos: [0, 200000], sono_min: [1, 1440], bat_menor: [20, 250], bat_maior: [20, 250] };
+const VALORES_RELOGIO = Object.keys(LIMITES_RELOGIO);
+const ORIGENS_RELOGIO = ['atalho', 'arquivo', 'manual'];
+const DATA_MINIMA_RELOGIO = '2015-01-01';
+const DIAS_TABELA_RELOGIO = 30;
+const MES_CURTO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+const milhar = (n) => Number(n).toLocaleString('pt-BR');
+const horasTexto = (min) => `${Math.floor(min / 60)}h${doisDigitos(min % 60)}`;
+const diaMes = (iso) => dataBr(iso).slice(0, 5);
+const horaBr = (iso) => new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const temValor = (d) => VALORES_RELOGIO.some(k => d[k] != null);
+const mesmosValores = (a, b) => VALORES_RELOGIO.every(k => (a[k] ?? null) === (b[k] ?? null));
+const soValores = (d) => Object.fromEntries(VALORES_RELOGIO.map(k => [k, d[k] ?? null]));
+
+/** Dia -> registro. Se dois aparelhos gravaram o mesmo dia, vale o lido por último. */
+function relogioPorDia(lista = estado.dados?.relogio || []) {
+  const dias = new Map();
+  for (const r of lista) {
+    const ja = dias.get(r.data);
+    if (!ja || Date.parse(r.lido_em) > Date.parse(ja.lido_em)) dias.set(r.data, r);
+  }
+  return dias;
+}
+
+/** Números inteiros, dentro do possível, e o menor batimento não pode passar do maior. Devolve o erro em texto ou null. */
+function erroRelogio(d) {
+  const nomes = { passos: 'Passos', sono_min: 'Sono', bat_menor: 'Batimento menor', bat_maior: 'Batimento maior' };
+  for (const k of VALORES_RELOGIO) {
+    const v = d[k], [min, max] = LIMITES_RELOGIO[k];
+    if (v != null && (!Number.isInteger(v) || v < min || v > max)) return `${nomes[k]}: valor fora do possível.`;
+  }
+  if (d.bat_menor != null && d.bat_maior != null && d.bat_menor > d.bat_maior) return 'O batimento menor está acima do maior.';
+  return temValor(d) ? null : 'Não há nenhum valor para salvar.';
+}
+
+function resumoDia(d) {
+  const bat = d.bat_menor != null && d.bat_maior != null ? `batimentos de ${d.bat_menor} a ${d.bat_maior}`
+    : d.bat_menor != null ? `batimento menor ${d.bat_menor}` : d.bat_maior != null ? `batimento maior ${d.bat_maior}` : null;
+  return [d.passos != null ? `${milhar(d.passos)} passos` : null, d.sono_min != null ? `sono de ${horasTexto(d.sono_min)}` : null, bat].filter(Boolean).join(', ');
+}
+
+// ----- Texto do Atalho ------------------------------------------------
+
+/** "1.234" = 1234; "118 bpm" = 118; vazio = null; texto sem número = NaN. */
+function inteiroRelogio(texto) {
+  const t = String(texto ?? '').trim();
+  if (!t) return null;
+  const m = /^\d[\d.,\s\u00a0\u202f]*/.exec(t);
+  if (!m) return NaN;
+  const s = m[0].replace(/[\s\u00a0\u202f]/g, '').replace(/[.,]+$/, '');
+  return Math.round(/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s) ? Number(s.replace(/\./g, '').replace(',', '.')) : Number(s.replace(',', '.')));
+}
+/** Sono em minutos: "7:30", "7h30", "7 h 30 min", "7,5" (horas), "450 min" ou segundos. */
+function lerSono(texto) {
+  const t = String(texto ?? '').trim().toLowerCase().replace(/[\u00a0\u202f]/g, ' ');
+  if (!t) return null;
+  let m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t) || /^(\d{1,2})\s*h(?:oras?|rs?)?\s*(?:e\s*)?(?:(\d{1,2})\s*(?:m\w*)?)?\.?$/.exec(t);
+  if (m) return Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) : NaN;
+  m = /^(\d+(?:[.,]\d+)?)\s*(h\w*|min\w*|s\w*)?\.?$/.exec(t);
+  if (!m) return NaN;
+  const n = Number(m[1].replace(',', '.')), un = m[2]?.[0] || (n <= 24 ? 'h' : n <= 1440 ? 'm' : 's');
+  return Math.round(un === 'h' ? n * 60 : un === 'm' ? n : n / 60);
+}
+
+/** Lê o texto do Atalho. Devolve { data, valores, lido_em } ou { erro }. */
+function lerTextoRelogio(texto) {
+  const campos = {};
+  for (const linha of String(texto || '').slice(0, 5000).split(/\r?\n/)) {
+    const m = /^\s*([^:]{3,40}):(.*)$/.exec(linha);
+    if (!m) continue;
+    const nome = m[1].normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase(), valor = m[2].trim();
+    if (nome === 'data') campos.data = valor;
+    else if (nome === 'passos') campos.passos = inteiroRelogio(valor);
+    else if (/^batimento (menor|minimo)$/.test(nome)) campos.bat_menor = inteiroRelogio(valor);
+    else if (/^batimento (maior|maximo)$/.test(nome)) campos.bat_maior = inteiroRelogio(valor);
+    else if (nome === 'sono') campos.sono_min = lerSono(valor);
+  }
+  const t = (campos.data || '').toLowerCase();
+  const n = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t), e = n ? null : /(\d{1,2}) de ([a-zç]{3})[a-zç.]* de (\d{4})/.exec(t);
+  if (!n && !e) return { erro: 'Este texto não é do Atalho "Dados do relógio".' };
+  const data = n ? `${n[3]}-${doisDigitos(n[2])}-${doisDigitos(n[1])}` : `${e[3]}-${doisDigitos(MES_CURTO.indexOf(e[2]) + 1)}-${doisDigitos(e[1])}`;
+  if (!diaValido(data) || data < DATA_MINIMA_RELOGIO) return { erro: 'A data do texto não é válida.' };
+  if (data > hojeIso()) return { erro: 'A data do texto ainda não chegou.' };
+  const valores = soValores(campos), erro = erroRelogio(valores);
+  if (erro) return { erro };
+  const h = /(\d{1,2}):(\d{2})/.exec(t);
+  const quando = h ? new Date(`${data}T${doisDigitos(h[1])}:${h[2]}:00`) : data === hojeIso() ? new Date() : new Date(`${data}T23:59:00`);
+  if (Number.isNaN(quando.getTime())) return { erro: 'A hora do texto não é válida.' };
+  return { data, valores, lido_em: quando.toISOString() };
+}
+
+/** Grava um dia colado. Valor que não veio no texto continua como estava. Devolve a frase para a tela. */
+async function gravarDiaColado({ data, valores, lido_em }) {
+  // A cópia do aparelho pode estar velha: confere no banco antes, para não repetir o dia.
+  const { data: linhas, error } = await sb.from('relogio').select('*').eq('data', data);
+  if (error) throw error;
+  const ja = relogioPorDia(linhas).get(data);
+  if (!ja) {
+    const { error: e2 } = await sb.from('relogio').insert({ data, ...valores, origem: 'atalho', lido_em });
+    if (e2) throw e2;
+    return `Salvo: ${diaMes(data)}, ${resumoDia(valores)}.`;
+  }
+  if (ja.origem === 'manual' && !confirm(`Você corrigiu ${dataBr(data)} à mão. Trocar pelos dados colados?`)) return 'Nada mudou.';
+  if (ja.origem !== 'manual' && Date.parse(ja.lido_em) > Date.parse(lido_em)) return `Nada mudou: o app já tem dados mais novos de ${diaMes(data)}. Execute o Atalho de novo.`;
+  const novo = soValores(ja);
+  for (const k of VALORES_RELOGIO) if (valores[k] != null) novo[k] = valores[k];
+  const erro = erroRelogio(novo);
+  if (erro) return `Nada mudou. ${erro}`;
+  const { error: e3 } = await sb.from('relogio').update({ ...novo, origem: 'atalho', lido_em }).eq('id', ja.id);
+  if (e3) throw e3;
+  return `Atualizado: ${diaMes(data)}, ${resumoDia(novo)}.`;
+}
+
+/** Botão "Colar dados do relógio". Se o aparelho não deixar ler a área de transferência, abre um campo de texto. */
+function colarRelogio(aoMudar) {
+  const aviso = el('p', { class: 'suave sem-margem r-aviso', role: 'status' });
+  const campo = el('textarea', { id: 'r-texto', rows: 5, maxlength: 5000, placeholder: 'data: …\npassos: …\nbatimento menor: …\nbatimento maior: …' });
+  const caixa = el('div', { class: 'r-caixa', hidden: true },
+    el('div', { class: 'campo' }, el('label', { for: 'r-texto', text: 'Cole aqui o texto do Atalho' }), campo),
+    el('button', { type: 'button', class: 'botao', onclick: () => salvar(campo.value) }, 'Salvar dados'));
+  const botao = el('button', { type: 'button', class: 'botao principal largo', onclick: colar }, 'Colar dados do relógio');
+  const dizer = (texto, erro) => { aviso.textContent = texto; aviso.classList.toggle('erro', !!erro); };
+
+  async function colar() {
+    if (precisaInternet()) return;
+    let texto = null;
+    try { texto = await navigator.clipboard.readText(); } catch { /* sem permissão ou sem suporte */ }
+    if (texto === null) { caixa.hidden = false; dizer('Toque no campo, cole o texto e salve.'); campo.focus(); return; }
+    await salvar(texto);
+  }
+  async function salvar(texto) {
+    if (precisaInternet()) return;
+    const lido = lerTextoRelogio(texto);
+    if (lido.erro) { caixa.hidden = false; dizer(`${lido.erro} Execute o Atalho "Dados do relógio" e tente de novo.`, true); return; }
+    botao.disabled = true; dizer('Salvando…');
+    try {
+      const frase = await comLimite(gravarDiaColado(lido), 20000);
+      await recarregar();
+      campo.value = ''; caixa.hidden = true;
+      dizer(frase);
+      aoMudar();
+    } catch (e) { dizer(erroAmigavel(e), true); }
+    botao.disabled = false;
+  }
+  return el('div', { class: 'r-colar' }, botao, aviso, caixa);
+}
+
+// ----- Arquivo exportado pelo app Saúde -------------------------------
+
+/** Confere o tamanho e o código de verificação do ZIP (CRC-32) enquanto o arquivo passa. Estragado ou cortado, dá erro. */
+function conferirZip(crcCerto, totalCerto) {
+  const tabela = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+  let crc = -1, bytes = 0;
+  return new TransformStream({
+    transform(pedaco, saida) {
+      for (let i = 0; i < pedaco.length; i++) crc = tabela[(crc ^ pedaco[i]) & 255] ^ (crc >>> 8);
+      bytes += pedaco.length;
+      saida.enqueue(pedaco);
+    },
+    flush() { if (bytes !== totalCerto || ((crc ^ -1) >>> 0) !== crcCerto) throw new Error('formato'); }
+  });
+}
+/** Abre o XML principal de dentro do ZIP, sem descompactar tudo na memória. */
+async function abrirExportacaoSaude(arquivo) {
+  if (/\.xml$/i.test(arquivo.name)) return { fluxo: arquivo.stream(), total: arquivo.size };
+  if (typeof DecompressionStream === 'undefined') throw new Error('navegador');
+  const ler = async (de, ate) => new DataView(await arquivo.slice(de, ate).arrayBuffer());
+  const rabo = await ler(Math.max(0, arquivo.size - 65557), arquivo.size);
+  let fim = rabo.byteLength - 22;
+  while (fim >= 0 && rabo.getUint32(fim, true) !== 0x06054b50) fim--;   // "fim do índice" do ZIP
+  if (fim < 0) throw new Error('formato');
+  const inicioIndice = rabo.getUint32(fim + 16, true);
+  const indice = await ler(inicioIndice, inicioIndice + rabo.getUint32(fim + 12, true));
+  let achado = null;
+  for (let p = 0; p + 46 <= indice.byteLength && indice.getUint32(p, true) === 0x02014b50;) {
+    const tamNome = indice.getUint16(p + 28, true);
+    const nome = new TextDecoder().decode(new Uint8Array(indice.buffer, p + 46, tamNome));
+    const item = { metodo: indice.getUint16(p + 10, true), crc: indice.getUint32(p + 16, true), comprimido: indice.getUint32(p + 20, true), total: indice.getUint32(p + 24, true), onde: indice.getUint32(p + 42, true) };
+    if (/\.xml$/i.test(nome) && !/_cda\.xml$/i.test(nome) && (!achado || item.total > achado.total)) achado = item;
+    p += 46 + tamNome + indice.getUint16(p + 30, true) + indice.getUint16(p + 32, true);
+  }
+  if (!achado || (achado.metodo !== 8 && achado.metodo !== 0)) throw new Error('formato');
+  const cab = await ler(achado.onde, achado.onde + 30);
+  const inicio = achado.onde + 30 + cab.getUint16(26, true) + cab.getUint16(28, true);
+  const bruto = arquivo.slice(inicio, inicio + achado.comprimido).stream();
+  const aberto = achado.metodo === 8 ? bruto.pipeThrough(new DecompressionStream('deflate-raw')) : bruto;
+  return { fluxo: aberto.pipeThrough(conferirZip(achado.crc, achado.total)), total: achado.total };
+}
+
+/** Resume o arquivo por dia. "avisar" recebe a porcentagem lida. */
+async function lerExportacaoSaude(arquivo, desde, avisar) {
+  const { fluxo, total } = await abrirExportacaoSaude(arquivo);
+  const leitor = fluxo.pipeThrough(new TextDecoderStream()).getReader();
+  const registro = /<Record type="HK(?:QuantityTypeIdentifier(StepCount|HeartRate)|CategoryTypeIdentifier(SleepAnalysis))"[^>]*>/g;
+  const atributo = (s, nome) => { const i = s.indexOf(` ${nome}="`); if (i < 0) return ''; const j = i + nome.length + 3; return s.slice(j, s.indexOf('"', j)); };
+  // As horas do arquivo já são as do lugar onde ele estava: a conta usa o relógio de parede, sem fuso.
+  const minutos = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10), +s.slice(11, 13), +s.slice(14, 16), +s.slice(17, 19)) / 60000;
+  const corte = somarDias(desde, -1);   // a noite começa na véspera
+  const passos = new Map(), batimentos = new Map(), sonos = [];
+  let resto = '', lidos = 0, porcento = -1, exportado = '', final = '';
+
+  for (;;) {
+    const { value, done } = await leitor.read();
+    if (done) break;
+    const texto = resto + value;
+    lidos += value.length;
+    final = (final + value).slice(-200);
+    if (!exportado) exportado = /<ExportDate value="([^"]+)"/.exec(texto)?.[1] || '';
+    if (!exportado && lidos > 2000000) { leitor.cancel().catch(() => {}); throw new Error('formato'); }
+    for (const m of texto.matchAll(registro)) {
+      const linha = m[0], ini = atributo(linha, 'startDate'), dia = ini.slice(0, 10);
+      if (dia < corte) continue;
+      if (m[1] === 'StepCount') {
+        const v = Number(atributo(linha, 'value')), fonte = /(?:name|model):iPhone/.test(atributo(linha, 'device')) ? 'iPhone' : atributo(linha, 'sourceName') || 'outra';
+        if (!Number.isFinite(v)) continue;
+        if (!passos.has(dia)) passos.set(dia, new Map());
+        passos.get(dia).set(fonte, (passos.get(dia).get(fonte) || 0) + v);
+      } else if (m[1] === 'HeartRate') {
+        const v = Math.round(Number(atributo(linha, 'value'))), b = batimentos.get(dia);
+        if (!(v >= LIMITES_RELOGIO.bat_menor[0] && v <= LIMITES_RELOGIO.bat_maior[1])) continue;
+        if (!b) batimentos.set(dia, [v, v]); else { b[0] = Math.min(b[0], v); b[1] = Math.max(b[1], v); }
+      } else if (atributo(linha, 'value').includes('Asleep')) sonos.push([minutos(ini), minutos(atributo(linha, 'endDate'))]);
+    }
+    const aberto = texto.lastIndexOf('<');   // etiqueta cortada no fim do pedaço: fica para o próximo
+    resto = aberto >= 0 && texto.indexOf('>', aberto) < 0 ? texto.slice(aberto) : '';
+    const agora = Math.min(99, Math.floor(100 * lidos / total));
+    if (agora !== porcento) { porcento = agora; avisar(agora); }
+  }
+  // XML cortado acaba antes sem dar erro: só vale se chegou ao fim, para não gravar dias pela metade.
+  if (!exportado || !/<\/HealthData>\s*$/.test(final)) throw new Error('formato');
+
+  // Sono da noite: trechos com até 1 h entre eles formam um bloco. Só valem os blocos que começam
+  // entre 18h e 6h, para cochilo ou relógio fora do pulso de dia não entrar. A noite conta no dia em que acordou.
+  const noites = new Map(), blocos = [];
+  for (const [i, f] of sonos.filter(([i, f]) => f > i).sort((x, y) => x[0] - y[0])) {
+    const b = blocos.at(-1);
+    if (b && i - b.fim <= 60) { b.dormidos += Math.max(0, f - Math.max(i, b.fim)); b.fim = Math.max(b.fim, f); }
+    else blocos.push({ ini: i, fim: f, dormidos: f - i });
+  }
+  for (const b of blocos) {
+    const inicio = new Date(b.ini * 60000), hora = inicio.getUTCHours();
+    if (hora >= 6 && hora < 18) continue;
+    const dia = somarDias(inicio.toISOString().slice(0, 10), hora >= 18 ? 1 : 0);
+    noites.set(dia, (noites.get(dia) || 0) + b.dormidos);
+  }
+
+  const dias = [], hoje = hojeIso();
+  for (const data of [...new Set([...passos.keys(), ...batimentos.keys(), ...noites.keys()])].sort()) {
+    if (data < desde || data > hoje || !diaValido(data)) continue;
+    const p = passos.get(data), sono = Math.round(noites.get(data) || 0);
+    const d = { data, passos: p ? Math.round(p.get('iPhone') ?? Math.max(...p.values())) : null, sono_min: sono >= 1 ? sono : null,
+      bat_menor: batimentos.get(data)?.[0] ?? null, bat_maior: batimentos.get(data)?.[1] ?? null };
+    if (!erroRelogio(d)) dias.push(d);
+  }
+  return { dias, exportado_em: new Date(exportado.replace(/^(\S+) (\S+) ([+-]\d{2})(\d{2})$/, '$1T$2$3:$4')).toISOString() };
+}
+
+/** Compara o arquivo com o banco: o que é novo, o que muda e o que fica como está. */
+function planejarImportacao(dias, exportadoEm, atuais) {
+  const p = { inserir: [], atualizar: [], iguais: 0, manuais: 0, maisNovos: 0 }, porDia = relogioPorDia(atuais);
+  for (const d of dias) {
+    const ja = porDia.get(d.data);
+    if (!ja) p.inserir.push(d);
+    else if (ja.origem === 'manual') p.manuais++;
+    else if (mesmosValores(d, ja)) p.iguais++;
+    else if (Date.parse(ja.lido_em) > Date.parse(exportadoEm)) p.maisNovos++;
+    else p.atualizar.push({ ...d, id: ja.id });
+  }
+  return p;
+}
+
+function cartaoImportarRelogio(aoMudar) {
+  const campoArquivo = el('input', { id: 'r-arquivo', type: 'file', accept: '.zip,.xml,application/zip,text/xml' });
+  const campoDesde = el('input', { id: 'r-desde', type: 'date', min: DATA_MINIMA_RELOGIO, max: hojeIso(), value: somarDias(hojeIso(), -30) });
+  const situacao = el('p', { class: 'suave sem-margem', role: 'status' }), resultado = el('div');
+  const botaoLer = el('button', { type: 'button', class: 'botao', onclick: ler }, 'Ler arquivo');
+  const dizer = (texto, erro) => { situacao.textContent = texto; situacao.classList.toggle('erro', !!erro); };
+
+  async function ler() {
+    const arquivo = campoArquivo.files[0], desde = campoDesde.value;
+    if (!arquivo) return dizer('Escolha o arquivo exportado pelo app Saúde.', true);
+    if (!diaValido(desde) || desde < DATA_MINIMA_RELOGIO || desde > hojeIso()) return dizer('Escolha uma data válida em "A partir de".', true);
+    if (precisaInternet()) return;
+    botaoLer.disabled = true; resultado.replaceChildren(); dizer('Lendo o arquivo…');
+    try {
+      const { dias, exportado_em } = await lerExportacaoSaude(arquivo, desde, (p) => dizer(`Lendo o arquivo: ${p}%`));
+      if (!dias.length) dizer(`Nenhum dado a partir de ${dataBr(desde)}.`);
+      else mostrarPlano(planejarImportacao(dias, exportado_em, await comLimite(lerTabelaToda('relogio', 'data'), 20000)), dias, exportado_em);
+    } catch (e) {
+      const m = String(e?.message || '');
+      dizer(m === 'navegador' ? 'Este navegador não abre o arquivo. Use o Chrome do notebook.'
+        : m === 'formato' || e instanceof TypeError || e instanceof RangeError ? 'Este arquivo não é a exportação do app Saúde, ou está incompleto.' : erroAmigavel(e), true);
+    }
+    botaoLer.disabled = false;
+  }
+  function mostrarPlano(p, dias, exportadoEm) {
+    const com = (k) => dias.filter(d => d[k] != null).length, mudam = p.inserir.length + p.atualizar.length;
+    dizer(`Arquivo de ${dataBr(new Date(exportadoEm).toLocaleDateString('sv-SE'))}: ${plural(dias.length, 'dia', 'dias')}, de ${dataBr(dias[0].data)} a ${dataBr(dias.at(-1).data)}. ` +
+      `Com passos: ${com('passos')}. Com sono: ${com('sono_min')}. Com batimentos: ${com('bat_maior')}.`);
+    const partes = [p.inserir.length ? plural(p.inserir.length, 'dia novo', 'dias novos') : null, p.atualizar.length ? `${p.atualizar.length} a atualizar` : null, p.iguais ? `${p.iguais} já no app` : null,
+      p.manuais ? `${plural(p.manuais, 'corrigido', 'corrigidos')} à mão (não muda)` : null, p.maisNovos ? `${p.maisNovos} com dado mais novo no app (não muda)` : null].filter(Boolean).join(', ');
+    trocarFilhos(resultado, el('p', { class: 'suave', text: partes[0].toUpperCase() + partes.slice(1) + '.' }),
+      mudam ? el('button', { type: 'button', class: 'botao principal', onclick: (ev) => salvar(ev.target, p, exportadoEm) }, `Salvar ${plural(mudam, 'dia', 'dias')}`) : null);
+  }
+  async function salvar(botao, p, exportadoEm) {
+    if (precisaInternet()) return;
+    botao.disabled = true; botaoLer.disabled = true; dizer('Salvando…');
+    const extra = { origem: 'arquivo', lido_em: exportadoEm };
+    try {
+      for (let i = 0; i < p.inserir.length; i += 200) {
+        const { error } = await comLimite(sb.from('relogio').insert(p.inserir.slice(i, i + 200).map(d => ({ ...d, ...extra }))), 30000);
+        if (error) throw error;
+      }
+      for (const { id, data, ...valores } of p.atualizar) {
+        const { error } = await comLimite(sb.from('relogio').update({ ...valores, ...extra }).eq('id', id), 20000);
+        if (error) throw error;
+      }
+      await recarregar();
+      resultado.replaceChildren(); campoArquivo.value = '';
+      dizer(`${plural(p.inserir.length + p.atualizar.length, 'dia salvo', 'dias salvos')} ✓`);
+      aoMudar();
+    } catch (e) { resultado.replaceChildren(); dizer(`${erroAmigavel(e)} Leia o arquivo de novo: o que já foi salvo não se repete.`, true); }
+    botaoLer.disabled = false;
+  }
+  return el('section', { class: 'cartao' }, el('h2', { text: 'Importar do app Saúde' }),
+    el('p', { class: 'suave', text: 'No iPhone: app Saúde > sua foto > Exportar Todos os Dados de Saúde. Escolha aqui o arquivo ZIP. Ele é lido neste aparelho; só o resumo de cada dia vai para o seu banco.' }),
+    el('div', { class: 'campo' }, el('label', { for: 'r-arquivo', text: 'Arquivo exportado' }), campoArquivo),
+    el('div', { class: 'campo' }, el('label', { for: 'r-desde', text: 'A partir de' }), campoDesde),
+    botaoLer, situacao, resultado);
+}
+
+// ----- Telas ----------------------------------------------------------
+
+/** Último dia com dado, em 3 quadros, e o botão de colar. No Início e no topo da tela do relógio. */
+function cartaoRelogio(noInicio) {
+  const quando = el('span', { class: 'suave' }), area = el('div');
+  function desenhar() {
+    const ultimo = [...relogioPorDia().values()].sort((x, y) => (x.data < y.data ? 1 : -1))[0];
+    quando.textContent = !ultimo ? '' : (ultimo.data === hojeIso() ? 'Hoje' : dataBr(ultimo.data)) + (ultimo.origem === 'atalho' ? `, às ${horaBr(ultimo.lido_em)}` : '');
+    const quadro = (nome, valor) => el('div', {}, el('small', { text: nome }), el('b', { text: valor ?? 'n/d' }));
+    trocarFilhos(area, ultimo ? el('div', { class: 'resumo' }, quadro('Passos', ultimo.passos != null ? milhar(ultimo.passos) : null),
+      quadro('Sono', ultimo.sono_min != null ? horasTexto(ultimo.sono_min) : null),
+      quadro('Batimentos', ultimo.bat_menor != null || ultimo.bat_maior != null ? `${ultimo.bat_menor ?? '?'} a ${ultimo.bat_maior ?? '?'}` : null))
+      : el('p', { class: 'suave', text: 'Nenhum dado ainda. No iPhone, execute o Atalho "Dados do relógio" e toque no botão abaixo.' }));
+  }
+  desenhar();
+  const cartao = el('section', { class: 'cartao relogio' }, el('div', { class: 'titulo-linha' }, el('h2', { text: noInicio ? 'Relógio' : 'Último dia' }), quando), area,
+    colarRelogio(() => { desenhar(); cartao.dispatchEvent(new Event('mudou')); }),
+    noInicio ? el('p', { class: 'sem-margem' }, el('a', { href: '#/relogio' }, 'Ver os dias')) : null);
+  return cartao;
+}
+
+/** 7 colunas, uma por dia. Cada coluna abre o dia; dia sem dado fica sem coluna. */
+function graficoRelogio(titulo, chave, formato, dias) {
+  const NS = 'http://www.w3.org/2000/svg', hoje = hojeIso(), L = 320, base = 104, alto = 78, passo = L / 7;
+  const svg = (tag, attrs, texto) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    if (texto !== undefined) n.textContent = texto;
+    return n;
+  };
+  const lista = Array.from({ length: 7 }, (_, i) => somarDias(hoje, i - 6)).map(data => ({ data, v: dias.get(data)?.[chave] ?? null }));
+  const maior = Math.max(1, ...lista.map(x => x.v || 0));
+  const desenho = svg('svg', { viewBox: `0 0 ${L} 140`, role: 'group', 'aria-label': `${titulo}, últimos 7 dias`, class: 'r-grafico' });
+  desenho.append(svg('line', { x1: 0, x2: L, y1: base, y2: base, class: 'r-base' }));
+  lista.forEach(({ data, v }, i) => {
+    const meio = passo * i + passo / 2, dt = new Date(data + 'T12:00:00');
+    const nome = `${dt.toLocaleDateString('pt-BR', { weekday: 'long' })}, ${diaMes(data)}: ${v == null ? 'sem dado' : formato(v)}`;
+    const link = svg('a', { href: `#/relogio/${data}`, 'aria-label': nome });
+    link.append(svg('title', {}, nome), svg('rect', { x: passo * i, y: 0, width: passo, height: 140, class: 'r-alvo' }));
+    if (v != null) {
+      const h = v ? Math.max(3, alto * v / maior) : 0, y = base - h, r = Math.min(4, h), e = meio - 12, d = meio + 12;
+      if (h) link.append(svg('path', { d: `M${e} ${base}V${y + r}Q${e} ${y} ${e + r} ${y}H${d - r}Q${d} ${y} ${d} ${y + r}V${base}Z`, class: 'r-coluna' }));
+      link.append(svg('text', { x: meio, y: y - 5, class: 'r-valor' }, formato(v)));
+    }
+    link.append(svg('text', { x: meio, y: base + 15, class: data === hoje ? 'r-dia hoje' : 'r-dia' }, data === hoje ? 'hoje' : dt.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')),
+      svg('text', { x: meio, y: base + 29, class: 'r-dia' }, diaMes(data)));
+    desenho.append(link);
+  });
+  const ehSono = chave === 'sono_min';   // os passos de hoje ainda não acabaram; a noite de hoje, sim
+  const fechados = lista.slice(0, ehSono ? 7 : 6).filter(x => x.v != null);
+  const media = fechados.length ? Math.round(fechados.reduce((s, x) => s + x.v, 0) / fechados.length) : null;
+  return el('section', { class: 'cartao' }, el('h2', { text: titulo }), desenho,
+    el('p', { class: 'suave sem-margem', text: media == null ? 'Ainda sem dados para a média.' : ehSono ? `Média de ${plural(fechados.length, 'noite', 'noites')} com dado: ${formato(media)}.`
+      : `Média de ${plural(fechados.length, 'dia', 'dias')} com dado, sem contar hoje: ${formato(media)}.` }));
+}
+
+function tabelaRelogio(dias) {
+  const todos = [...dias.values()].sort((x, y) => (x.data < y.data ? 1 : -1)), corpo = el('tbody');
+  const linhas = (lista) => lista.map(d => el('tr', {}, el('th', { scope: 'row' }, el('a', { href: `#/relogio/${d.data}` }, dataBr(d.data))),
+    el('td', { text: d.passos != null ? milhar(d.passos) : '' }), el('td', { text: d.sono_min != null ? horasTexto(d.sono_min) : '' }),
+    el('td', { text: d.bat_menor != null || d.bat_maior != null ? `${d.bat_menor ?? '?'} a ${d.bat_maior ?? '?'}` : '' })));
+  corpo.append(...linhas(todos.slice(0, DIAS_TABELA_RELOGIO)));
+  return el('section', { class: 'cartao' }, el('h2', { text: 'Dia a dia' }),
+    todos.length ? el('table', { class: 'r-tabela' }, el('thead', {}, el('tr', {}, ['Dia', 'Passos', 'Sono', 'Batimentos'].map(t => el('th', { scope: 'col', text: t })))), corpo)
+      : el('p', { class: 'suave sem-margem', text: 'Nenhum dia registrado.' }),
+    todos.length > DIAS_TABELA_RELOGIO ? el('button', { type: 'button', class: 'botao', onclick: (ev) => { corpo.replaceChildren(...linhas(todos)); ev.target.remove(); } }, `Mostrar todos (${todos.length})`) : null,
+    todos.length ? el('p', { class: 'suave sem-margem', text: 'Toque num dia para corrigir ou apagar.' }) : null);
+}
+
+function telaRelogio() {
+  const area = el('div'), topoCartao = cartaoRelogio(false);
+  const desenhar = () => {
+    const dias = relogioPorDia();
+    trocarFilhos(area, dias.size ? [graficoRelogio('Passos', 'passos', milhar, dias), graficoRelogio('Sono', 'sono_min', horasTexto, dias)] : null, tabelaRelogio(dias));
+  };
+  topoCartao.addEventListener('mudou', desenhar);
+  desenhar();
+  mostrar(voltar('#/', '← Início'), el('h1', { text: 'Relógio' }), topoCartao, area,
+    // Depois de importar, a tela inteira é refeita: o quadro de cima também muda.
+    cartaoImportarRelogio(() => { const novo = cartaoRelogio(false); novo.addEventListener('mudou', desenhar); app.querySelector('.relogio')?.replaceWith(novo); desenhar(); }),
+    el('section', { class: 'cartao' }, el('h2', { text: 'Como o app conta' }), el('ul', { class: 'r-regras' },
+      el('li', { text: 'Passos: pelo arquivo, só os do iPhone. Pelo Atalho, vale a soma que ele copiar.' }),
+      el('li', { text: 'Sono: só o da noite, que começa entre 18h e 6h, no dia em que você acordou.' }),
+      el('li', { text: 'Batimentos: o menor e o maior do dia.' })),
+      el('p', { class: 'suave sem-margem', text: 'São medidas do relógio e do celular, para ver a tendência. Não servem para diagnóstico.' })));
+}
+
+/** Corrigir ou apagar um dia. */
+function telaDiaRelogio(data) {
+  if (!diaValido(data) || data < DATA_MINIMA_RELOGIO || data > hojeIso()) {
+    return mostrar(voltar('#/relogio'), el('p', { class: 'aviso', text: diaValido(data) && data > hojeIso() ? 'Esse dia ainda não chegou.' : 'Data inválida.' }));
+  }
+  const d = relogioPorDia().get(data);
+  const campo = (id, rotulo, valor, dica) => [el('label', { for: id, text: rotulo }), el('input', { id, type: 'text', inputmode: id === 'r-sono' ? 'text' : 'numeric', maxlength: 12, placeholder: dica, value: valor ?? '' })];
+  const cPassos = campo('r-passos', 'Passos', d?.passos, 'Ex.: 6500'), cSono = campo('r-sono', 'Sono (horas:minutos)', d?.sono_min != null ? `${Math.floor(d.sono_min / 60)}:${doisDigitos(d.sono_min % 60)}` : '', 'Ex.: 7:30');
+  const cMenor = campo('r-menor', 'Batimento menor', d?.bat_menor, 'Ex.: 55'), cMaior = campo('r-maior', 'Batimento maior', d?.bat_maior, 'Ex.: 130');
+  const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar');
+  const form = el('form', { novalidate: true, class: 'cartao' }, [cPassos, cSono, cMenor, cMaior].map(c => el('div', { class: 'campo' }, c)),
+    el('div', { class: 'acoes topo-0' }, botao, d ? el('button', { type: 'button', class: 'botao perigo', onclick: apagar }, 'Apagar o dia') : null));
+  const origem = { atalho: 'colado do Atalho', arquivo: 'importado do app Saúde', manual: 'corrigido à mão' };
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const valores = { passos: inteiroRelogio(cPassos[1].value), sono_min: lerSono(cSono[1].value), bat_menor: inteiroRelogio(cMenor[1].value), bat_maior: inteiroRelogio(cMaior[1].value) };
+    const erro = erroRelogio(valores);
+    if (erro) return alert(erro);
+    if (precisaInternet()) return;
+    botao.disabled = true;
+    try {
+      const linha = { ...valores, origem: 'manual', lido_em: new Date().toISOString() };
+      const { error } = await comLimite(d ? sb.from('relogio').update(linha).eq('id', d.id) : sb.from('relogio').insert({ data, ...linha }), 20000);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/relogio';
+    } catch (e) { alert(erroAmigavel(e)); botao.disabled = false; }
+  });
+  async function apagar() {
+    if (precisaInternet() || !confirm(`Apagar os dados do relógio de ${dataBr(data)}? Não dá para desfazer.`)) return;
+    try {
+      const { error } = await comLimite(sb.from('relogio').delete().eq('data', data), 20000);
+      if (error) throw error;
+      await recarregar();
+      location.hash = '#/relogio';
+    } catch (e) { alert(erroAmigavel(e)); }
+  }
+  mostrar(voltar('#/relogio', '← Relógio'), el('h1', { text: dataBr(data) }),
+    el('p', { class: 'suave', text: d ? `Dado ${origem[d.origem] || 'do relógio'} em ${dataBr(new Date(d.lido_em).toLocaleDateString('sv-SE'))}, às ${horaBr(d.lido_em)}.` : 'Sem dados neste dia. Você pode preencher à mão.' }),
+    form);
+}
+
+// ---------------------------------------------------------------------
 // Evolução da Academia (versão 6, 17/12/2026): gráfico próprio, sem faixas
 // de referência (decisão de 17/12), eixo de datas real e até 2 séries
 // (cintura do personal e cintura no umbigo, separadas).
@@ -2053,29 +2538,31 @@ const COLUNAS_RESTAURO = {
   relatorios: ['id', 'atualizado_em', 'conteudo', 'criado_em'],
   avaliacoes: ['id', 'data', 'avaliador', 'idade_anos', 'peso_kg', 'circunferencias', 'dobras', 'observacoes', 'criado_em', 'atualizado_em'],
   avaliacao_fotos: ['id', 'avaliacao_id', 'posicao', 'nome', 'tipo', 'bytes', 'criado_em'],
-  treinos: ['id', 'data', 'tipo', 'duracao_min', 'observacoes', 'criado_em', 'atualizado_em']
+  treinos: ['id', 'data', 'tipo', 'duracao_min', 'observacoes', 'criado_em', 'atualizado_em'],
+  relogio: ['id', 'data', 'passos', 'sono_min', 'bat_menor', 'bat_maior', 'origem', 'lido_em', 'criado_em', 'atualizado_em']
 };
 /** Tabelas de arquivos: cada linha precisa do arquivo escolhido do Drive. */
 const PAI_ARQUIVO = { exame_arquivos: ['exame_id', 'exames'], avaliacao_fotos: ['avaliacao_id', 'avaliacoes'] };
 const TABELAS_RESTAURO = Object.keys(COLUNAS_RESTAURO);
-const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal', avaliacao_fotos: 'Fotos da academia', treinos: 'Treinos' };
+const NOMES_TABELA = { exames: 'Exames', exame_arquivos: 'Laudos (arquivos)', medidas: 'Medidas (IMC)', remedios: 'Remédios e suplementos', relatorios: 'Relatórios', avaliacoes: 'Avaliações do personal', avaliacao_fotos: 'Fotos da academia', treinos: 'Treinos', relogio: 'Dias do relógio' };
 const ID_SEGURO = /^[0-9A-Za-z-]{1,64}$/;   // uuid; impede caminhos estranhos no Storage
 const SEM_DATAS = new Set(['criado_em', 'atualizado_em']);
 
 /** Lê todas as linhas atuais do servidor, no mesmo formato do backup do Drive. */
 async function lerTudo() {
-  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos, treinos] = await Promise.all([
+  const [exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos, treinos, relogio] = await Promise.all([
     lerTabela('exames', 'data', true), lerTabela('exame_arquivos', 'ordem', true), lerTabela('medidas', 'data', true),
     lerTabela('remedios', 'ordem', true), lerTabela('relatorios', 'atualizado_em', true), lerTabelaOpcional('avaliacoes', 'data', true),
-    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true), lerTabelaOpcional('treinos', 'data', true)]);
-  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos, treinos };
+    lerTabelaOpcional('avaliacao_fotos', 'criado_em', true), lerTabelaOpcional('treinos', 'data', true),
+    lerTabelaOpcional('relogio', 'data', true, lerTabelaToda)]);
+  return { app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(), exames, exame_arquivos, medidas, remedios, relatorios, avaliacoes, avaliacao_fotos, treinos, relogio };
 }
 
 /** Confere e organiza o conteúdo do arquivo de backup. */
 function lerArquivoBackup(obj) {
   if (obj?.app !== 'saude-em-dia' || obj?.versao_backup !== 1) throw new Error('formato');
   const lista = (k) => (Array.isArray(obj[k]) ? obj[k] : []).filter(x => x && typeof x === 'object' && ID_SEGURO.test(String(x.id || '')));
-  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes'), avaliacao_fotos: lista('avaliacao_fotos'), treinos: lista('treinos') };
+  const b = { gerado_em: obj.gerado_em || null, exames: lista('exames'), exame_arquivos: lista('exame_arquivos'), medidas: lista('medidas'), remedios: lista('remedios'), relatorios: lista('relatorios'), avaliacoes: lista('avaliacoes'), avaliacao_fotos: lista('avaliacao_fotos'), treinos: lista('treinos'), relogio: lista('relogio') };
   // Arquivo antigo do botão "Gerar backup agora" (só o relatório mais recente).
   if (!Array.isArray(obj.relatorios) && obj.relatorio && ID_SEGURO.test(String(obj.relatorio.id || ''))) b.relatorios = [obj.relatorio];
   const idsExames = new Set(b.exames.map(e => e.id));
@@ -2086,6 +2573,9 @@ function lerArquivoBackup(obj) {
   b.treinos = b.treinos.filter(t => diaValido(t.data) && TIPOS_TREINO.some(([k]) => k === t.tipo));
   // Backup de antes da versão 10 não tem a lista: isso não quer dizer "nenhum treino", então nada é apagado.
   b.semTreinos = !Array.isArray(obj.treinos);
+  // O mesmo vale para os dados do relógio (versão 11).
+  b.relogio = b.relogio.filter(r => diaValido(r.data) && r.data >= DATA_MINIMA_RELOGIO && ORIGENS_RELOGIO.includes(r.origem) && !Number.isNaN(Date.parse(r.lido_em)) && !erroRelogio(r));
+  b.semRelogio = !Array.isArray(obj.relogio);
   if (!TABELAS_RESTAURO.some(t => b[t].length)) throw new Error('vazio');
   return b;
 }
@@ -2104,7 +2594,8 @@ const EQUIVALENTE = {
   remedios: (r) => textoChave(r.nome),
   relatorios: (r) => `${r.atualizado_em}|${JSON.stringify(r.conteudo)}`,
   avaliacoes: (a) => String(a.data),
-  treinos: (t) => `${t.data}|${t.tipo}`
+  treinos: (t) => `${t.data}|${t.tipo}`,
+  relogio: (r) => String(r.data)
 };
 
 /** O que vai acontecer em cada tabela. */
@@ -2132,6 +2623,7 @@ function planejarRestauro(b, atual, modo) {
     p.apagar[t] = modo === 'substituir' ? atual[t].filter(x => !noBackup.has(x.id)) : [];
   }
   if (b.semTreinos) p.apagar.treinos = [];
+  if (b.semRelogio) p.apagar.relogio = [];
   // Laudos de exames que serão apagados saem junto com o exame.
   const exApagados = new Set(p.apagar.exames.map(e => e.id));
   p.laudosDeExamesApagados = atual.exame_arquivos.filter(a => exApagados.has(a.exame_id));
@@ -2220,7 +2712,7 @@ async function restaurarFoto(f, arquivo) {
 /** Executa o plano. Primeiro grava, por último apaga (se parar no meio, nada some). */
 async function executarRestauro(plano, mapaLaudos, avisar) {
   const feito = { inseridos: 0, atualizados: 0, apagados: 0, laudos: 0, faltaram: [] };
-  for (const t of ['exames', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'treinos']) {
+  for (const t of ['exames', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'treinos', 'relogio']) {
     if (plano.inserir[t].length) { avisar(`${NOMES_TABELA[t]}: gravando ${plano.inserir[t].length}…`); await inserirLinhas(t, plano.inserir[t]); feito.inseridos += plano.inserir[t].length; }
     if (plano.atualizar[t].length) { avisar(`${NOMES_TABELA[t]}: atualizando ${plano.atualizar[t].length}…`); await atualizarLinhas(t, plano.atualizar[t]); feito.atualizados += plano.atualizar[t].length; }
   }
@@ -2262,7 +2754,7 @@ async function executarRestauro(plano, mapaLaudos, avisar) {
     feito.apagados += plano.apagar.avaliacao_fotos.length;
   }
   if (plano.apagar.avaliacoes.length) await apagarArquivosStorage(plano.fotosDeAvaliacoesApagadas);
-  for (const t of ['medidas', 'remedios', 'relatorios', 'avaliacoes', 'treinos']) {
+  for (const t of ['medidas', 'remedios', 'relatorios', 'avaliacoes', 'treinos', 'relogio']) {
     if (plano.apagar[t].length) { await apagarLinhas(t, plano.apagar[t]); feito.apagados += plano.apagar[t].length; }
   }
   return feito;
@@ -2278,7 +2770,8 @@ const ROTULO = {
   remedios: (r) => r.nome, relatorios: (r) => `relatório de ${dataBr(r.atualizado_em)}`,
   avaliacoes: (a) => `avaliação de ${dataBr(a.data)}`,
   avaliacao_fotos: (f) => f.nome,
-  treinos: (t) => `treino de ${dataBr(t.data)} (${nomeTipoTreino(t.tipo)})`
+  treinos: (t) => `treino de ${dataBr(t.data)} (${nomeTipoTreino(t.tipo)})`,
+  relogio: (r) => `relógio de ${dataBr(r.data)}`
 };
 
 function telaRestaurar() {
@@ -2318,7 +2811,9 @@ function telaRestaurar() {
     const b = r.backup;
     situacao.textContent = `Backup de ${b.gerado_em ? new Date(b.gerado_em).toLocaleString('pt-BR') : 'data desconhecida'}: ` +
       `${b.exames.length} exames, ${b.exame_arquivos.length} laudos, ${b.medidas.length} medições, ${b.remedios.length} remédios/suplementos, ${b.relatorios.length} relatórios, ${b.avaliacoes.length} avaliações, ${b.avaliacao_fotos.length} fotos da academia` +
-      (b.semTreinos ? '. Este backup é de antes da versão 10 e não tem treinos: os que estão no app não mudam.' : `, ${b.treinos.length} treinos.`);
+      (b.semTreinos ? '' : `, ${b.treinos.length} treinos`) + (b.semRelogio ? '' : `, ${plural(b.relogio.length, 'dia', 'dias')} do relógio`) + '.' +
+      (b.semTreinos ? ' Este backup é de antes da versão 10 e não tem treinos: os que estão no app não mudam.' : '') +
+      (b.semRelogio ? ' Este backup não tem dados do relógio: os que estão no app não mudam.' : '');
     cartaoLaudos.hidden = false; cartaoModo.hidden = false; cartaoFim.hidden = true;
     desenhar();
   }
@@ -2356,7 +2851,7 @@ function telaRestaurar() {
       if (apagar) partes.push(`${apagar} a APAGAR`);
       return el('li', { text: `${NOMES_TABELA[t]}: ${partes.join(', ') || 'nada'}` });
     });
-    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'avaliacao_fotos', 'treinos'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
+    const apagarTudo = ['exames', 'exame_arquivos', 'medidas', 'remedios', 'relatorios', 'avaliacoes', 'avaliacao_fotos', 'treinos', 'relogio'].flatMap(t => plano.apagar[t].map(x => ROTULO[t](x)));
     const nada = TABELAS_RESTAURO.every(t => !plano.atualizar[t].length && !plano.apagar[t].length && (PAI_ARQUIVO[t] ? !plano.inserir[t].some(x => mapa.has(x.id)) : !plano.inserir[t].length));
     trocarFilhos(resumo, 
       el('ul', {}, linhas),
@@ -3049,7 +3544,7 @@ function telaAjustes() {
     const d = estado.dados;
     const conteudo = JSON.stringify({ app: 'saude-em-dia', versao_backup: 1, origem: 'app', gerado_em: new Date().toISOString(),
       exames: d.exames, exame_arquivos: d.arquivos, medidas: d.medidas, remedios: d.remedios,
-      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [], avaliacao_fotos: d.fotos_academia || [], treinos: d.treinos }, null, 2);
+      relatorios: relatoriosTodos || (d.relatorio ? [d.relatorio] : []), avaliacoes: d.avaliacoes || [], avaliacao_fotos: d.fotos_academia || [], treinos: d.treinos, relogio: d.relogio }, null, 2);
     await entregarArquivo(new Blob([conteudo], { type: 'application/json' }), `backup-saude-em-dia-${hojeIso()}.json`);
     ev.target.textContent = 'Backup gerado ✓';
   }
@@ -3104,7 +3599,7 @@ async function rotear() {
     if (!confirm('Sair sem salvar? As páginas escaneadas serão descartadas.')) { history.back(); return; }
   }
   if (a !== 'exame-novo' && a !== 'exame-editar') limparRascunho();
-  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', treino: 'academia', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
+  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', treino: 'academia', relogio: 'inicio', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
   try {
     if (a === 'exames') return telaExames();
     if (a === 'exame' && b) return await telaExame(b);
@@ -3120,6 +3615,7 @@ async function rotear() {
     if (a === 'academia' && b === 'comparar') return telaComparar(c, d, e);
     if (a === 'academia') return telaAcademia();
     if (a === 'treino' && b) return telaTreino(b);
+    if (a === 'relogio') return b ? telaDiaRelogio(b) : telaRelogio();
     if (a === 'remedios') return telaRemedios();
     if (a === 'relatorio') return telaRelatorio(b);
     if (a === 'remedio' && b) return telaFormularioRemedio(b);

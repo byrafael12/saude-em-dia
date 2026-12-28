@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## Versão 11 (28/12/2026) · Dados do relógio
+
+- **Relógio** no Início: passos, sono e batimentos do último dia, com o botão **Colar dados do relógio**. O Atalho do iPhone copia o resumo do dia, e um toque grava. Colar de novo no mesmo dia atualiza, sem repetir.
+- **Tela Relógio:** passos e sono dos últimos 7 dias, tabela dia a dia e a tela de cada dia, para corrigir ou apagar.
+- **Importar do app Saúde:** lê o ZIP exportado pelo iPhone, no próprio aparelho, e mostra o que vai mudar antes de salvar. Só o resumo de cada dia vai para o banco. O que foi corrigido à mão não é trocado.
+- Regras: passos do iPhone (sem somar os do relógio); sono só o da noite, no dia em que acordou; menor e maior batimento do dia.
+- **Banco:** script `08-relogio.sql`, com a tabela `relogio` e as mesmas regras de segurança. Rodar antes de publicar.
+- **Backup:** os dias do relógio entram no backup do Drive, em "Gerar backup agora" e em "Restaurar backup". Restaurar um backup sem esses dados não apaga os que estão no app.
+- O Relatório, o PDF, o Apps Script e a política de segurança da página não mudaram.
+
 ## Versão 10 (28/12/2026) · Treinos: constância e calendário
 
 - **Treinou hoje?** no Início e na Academia: um toque registra Musculação, Corrida ou Outro; outro toque desfaz. Duração e observação são opcionais.
