@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## Versão 9 (27/12/2026) · Grupos de músculos no corpo 3D e músculo total em kg
+
+- Corpo 3D: botões de **grupo de músculos** abaixo do desenho, nos modos Gordura e Músculo (peito e costas, braços, antebraços, barriga e cintura, glúteos, coxas, panturrilhas). O grupo acende dos dois lados, as outras partes baixam, o corpo vira para o lado certo e os valores aparecem embaixo. Tocar de novo desmarca.
+- Só aparece o botão do grupo que tem medida na avaliação. Tocar numa parte sozinha continua funcionando.
+- **Músculo total em kg** no cartão da avaliação e no gráfico Evolução. Estimativa pela fita e pela dobra do braço, da coxa e da panturrilha direitas (Lee e outros, 2000, modelo 1; erro padrão de 2,2 kg). Se faltar medida, o app diz qual. Não calcula com IMC de 30 ou mais, porque a fórmula não vale nessa faixa.
+- Cintura maior que o abdômen: agora dá para marcar "Conferi" no formulário da avaliação, e o aviso para de aparecer. Se um dos dois números mudar, a marca sai.
+- O Relatório e o PDF não mudaram.
+- Nada muda na estrutura do banco, no backup, no Apps Script nem na política de segurança da página.
+
 ## Versão 8 (27/12/2026) · Corpo 3D em metal, com as fibras dos músculos
 
 - Corpo 3D com acabamento de metal: cabeça lisa, fibras discretas em cada músculo, reflexo e sombra entre as partes.

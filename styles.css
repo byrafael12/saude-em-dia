@@ -346,6 +346,20 @@ html, body { overflow-x: hidden; }
 .c3-vistas { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; justify-content: center; gap: 8px; }
 .c3-vistas button { min-height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(11, 17, 24, 0.72); font-size: 0.88rem; }
 .c3-vistas button[aria-pressed="true"] { background: #e8f0ee; color: #0f1513; }
+.conferida { display: flex; min-height: 44px; margin: 0 0 14px; font-size: 0.95rem; }
+.musculo-total { background: var(--destaque-suave); border-radius: 10px; padding: 8px 10px; margin-top: 8px; }
+.musculo-total small { color: var(--texto-suave); }
+.musculo-total b { display: block; font-size: 1.2rem; }
+.musculo-total b i.variacao { font-style: normal; font-weight: 400; font-size: 0.75rem; color: var(--texto-suave); }
+.musculo-total p { font-size: 0.85rem; }
+.c3-grupos { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.c3-grupos[hidden], .c3-grupos button[hidden] { display: none; }
+.c3-grupos button { min-height: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid var(--borda); background: var(--superficie); color: var(--texto); font-size: 0.9rem; }
+.c3-grupos button[aria-pressed="true"] { background: var(--destaque); border-color: var(--destaque); color: var(--destaque-texto); font-weight: 600; }
+.c3-valores { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.c3-valores li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.c3-valores b { text-align: right; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.c3-valores small { display: block; color: var(--texto-suave); font-size: 0.8rem; font-weight: 400; }
 .c3-amplia { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 0.92rem; }
 .c3-amplia input { width: 22px; min-height: 22px; accent-color: var(--destaque); }
 .c3-detalhe { display: grid; gap: 4px; background: var(--destaque-suave); border-radius: 10px; padding: 10px 12px; }

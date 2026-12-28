@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · corpo3d.js (versão 8: corpo 3D em metal, com as fibras dos músculos)
+   Saúde em dia · corpo3d.js (versão 9: corpo 3D em metal, com botões de grupo de músculos)
 
    Desenha um corpo em 3D que gira, com a forma ajustada às circunferências
    e pintado conforme as dobras (gordura) e a volta de músculo.
@@ -45,6 +45,18 @@ window.Corpo3D = (() => {
   // Músculo: circunferência menos π × dobra. Antebraço entra sem dobra (como na fórmula de Kerr).
   const MUSCULOS = [['torax', 'Tórax e costas', 'subescapular'], ['braco_d', 'Braço direito', 'triceps'], ['braco_e', 'Braço esquerdo', 'triceps'], ['antebraco_d', 'Antebraço direito', null], ['antebraco_e', 'Antebraço esquerdo', null],
     ['coxa_d', 'Coxa direita', 'coxa'], ['coxa_e', 'Coxa esquerda', 'coxa'], ['panturrilha_d', 'Panturrilha direita', 'panturrilha'], ['panturrilha_e', 'Panturrilha esquerda', 'panturrilha'], ['quadril', 'Glúteos', 'gluteo']];
+  // Botões de grupo, abaixo do corpo: as partes que cada um acende em cada modo e de onde olhar
+  // (ângulo; null deixa girando, porque o grupo aparece na frente e nas costas). Só aparece o grupo que tem medida.
+  // Em Medidas não há botões: os rótulos ao lado das fitas já servem para escolher.
+  const BOTOES_GRUPO = [
+    { nome: 'Peito e costas', musculo: ['torax'], gordura: ['peitoral', 'axilar_media', 'subescapular'], vista: { musculo: null, gordura: null } },
+    { nome: 'Braços', musculo: ['braco_d', 'braco_e'], gordura: ['triceps'], vista: { musculo: 0, gordura: Math.PI } },
+    { nome: 'Antebraços', musculo: ['antebraco_d', 'antebraco_e'], gordura: [], vista: { musculo: 0 } },
+    { nome: 'Barriga e cintura', musculo: [], gordura: ['abdominal', 'suprailiaca'], vista: { gordura: 0 } },
+    { nome: 'Glúteos', musculo: ['quadril'], gordura: [], vista: { musculo: Math.PI } },
+    { nome: 'Coxas', musculo: ['coxa_d', 'coxa_e'], gordura: ['coxa'], vista: { musculo: 0, gordura: 0 } },
+    { nome: 'Panturrilhas', musculo: ['panturrilha_d', 'panturrilha_e'], gordura: ['panturrilha'], vista: { musculo: Math.PI, gordura: Math.PI } }
+  ];
   // Rótulo ao lado da fita: texto, lado (1 direita da tela, -1 esquerda, ±2 acompanha o corpo) e altura do texto.
   const ROTULOS = { torax: ['Tórax', 1, 1.43], cintura: ['Cintura', 1, 1.01], abdomen: ['Abdômen', -1, 1.01], quadril: ['Quadril', -1, 0.87], braco_d: ['Braço D', -2, 1.29], braco_e: ['Braço E', 2, 1.29],
     antebraco_d: ['Antebraço D', -2, 1.15], antebraco_e: ['Antebraço E', 2, 1.15], coxa_d: ['Coxa D', -2, 0.69], coxa_e: ['Coxa E', 2, 0.69], panturrilha_d: ['Panturrilha D', -2, 0.33], panturrilha_e: ['Panturrilha E', 2, 0.33] };
@@ -399,14 +411,14 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
    * Devolve o elemento; o desenho para sozinho quando ele sai da tela.
    */
   function montar({ atual, anterior = null, altura = 1.75, avisoSemAnterior = '' }) {
-    let modo = 'gordura', comparar = false, amplia = true, sel = null, girando = true, yaw = -0.45, pitch = 0.06, alvo = null, arrasto = null, pintor = null, m = null, visivel = true, sujo = true;
+    let modo = 'gordura', comparar = false, amplia = true, sel = null, grupo = null, girando = true, yaw = -0.45, pitch = 0.06, alvo = null, arrasto = null, pintor = null, m = null, visivel = true, sujo = true;
     if (!regioes('gordura', atual, null, false).length) modo = 'medidas';
 
     const no = cria('div', 'c3');
     const botao = (texto, aoTocar) => { const b = cria('button', '', texto); b.type = 'button'; b.addEventListener('click', aoTocar); return b; };
     const grupoBotoes = (rotulo, lista) => { const g = cria('div', 'c3-seg'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', rotulo); g.append(...lista); return g; };
     const bModo = { medidas: 'Medidas', gordura: 'Gordura', musculo: 'Músculo' };
-    for (const k of Object.keys(bModo)) bModo[k] = botao(bModo[k], () => { modo = k; sel = null; tela(); });
+    for (const k of Object.keys(bModo)) bModo[k] = botao(bModo[k], () => { modo = k; sel = null; olharGrupo(); tela(); });   // o grupo escolhido continua, se existir no modo novo
     const bHoje = botao(atual.data, () => { comparar = false; tela(); }), bMudou = anterior ? botao(`Mudou desde ${anterior.data}`, () => { comparar = true; tela(); }) : null;
     const palco = cria('div', 'c3-palco'), canvas = cria('canvas'), faixa = cria('p', 'c3-faixa', 'Carregando o corpo...'), rotulos = cria('div', 'c3-rotulos');
     canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', 'Corpo em 3D pintado conforme a avaliação. A lista abaixo traz os mesmos valores.');
@@ -417,6 +429,11 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     const bGirar = botao('Girar', () => { girando = !girando; alvo = null; tela(); });
     vistas.append(botao('Frente', () => { girando = false; alvo = 0; tela(); }), botao('Costas', () => { girando = false; alvo = Math.PI; tela(); }), bGirar);
     palco.append(mira, canvas, linhas, rotulos, faixa, vistas);
+    const grupos = cria('div', 'c3-grupos'); grupos.setAttribute('role', 'group'); grupos.setAttribute('aria-label', 'Grupo de músculos');
+    const bGrupo = BOTOES_GRUPO.map(g => [g, botao(g.nome, () => escolherGrupo(g))]);
+    grupos.append(...bGrupo.map(([, b]) => b));
+    // Uma parte (toque no corpo ou na lista) ou um grupo inteiro (botões): nunca os dois juntos.
+    const aceso = (k) => grupo ? !!grupo[modo]?.includes(k) : sel === k, temEscolha = () => !!(sel || grupo);
     const caixaAmplia = cria('label', 'c3-amplia'), campoAmplia = cria('input');
     campoAmplia.type = 'checkbox'; campoAmplia.checked = true; campoAmplia.addEventListener('change', () => { amplia = campoAmplia.checked; tela(); });
     caixaAmplia.append(campoAmplia, cria('span', '', `Aumentar ${AMPLIA} vezes a diferença de forma, para dar para ver`));
@@ -424,7 +441,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     detalhe.setAttribute('aria-live', 'polite'); lista.append(tituloLista, ul);
     no.append(grupoBotoes('O que mostrar', Object.values(bModo)));
     if (bMudou) no.append(grupoBotoes('Avaliação ou mudança', [bHoje, bMudou]));
-    no.append(palco, caixaAmplia, detalhe, legenda, lista);
+    no.append(palco, grupos, caixaAmplia, detalhe, legenda, lista);
     if (!anterior && avisoSemAnterior) no.append(cria('p', 'suave', avisoSemAnterior));
 
     // Medidas que dão a forma: as de hoje ou, comparando, a diferença aumentada.
@@ -442,9 +459,9 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     function pintar(rs) {
       const por = Object.fromEntries(rs.map(r => [r.k, r]));
       pintor.zonas.forEach((z, i) => {
-        const r = modo === 'medidas' ? null : por[z[modo]], marcado = r && sel === r.k;
+        const r = modo === 'medidas' ? null : por[z[modo]], marcado = r && aceso(r.k);
         palAlvo.set([...rgb(r ? r.cor : COR.nada), marcado ? 1 : 0], i * 4);
-        palAlvo[(pintor.N + i) * 4] = !r ? 0 : !sel || marcado ? 1 : 0.4;   // quanto a parte acende; com uma escolhida, as outras baixam
+        palAlvo[(pintor.N + i) * 4] = !r ? 0 : !temEscolha() || marcado ? 1 : 0.4;   // quanto a parte acende; com uma escolhida, as outras baixam
       });
     }
     function montarFitas(rs) {
@@ -509,13 +526,26 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     function mostrarDetalhe(rs, semMedida = false) {
       const r = rs.find(x => x.k === sel); detalhe.replaceChildren();
       if (semMedida) return detalhe.append(cria('strong', '', 'Sem medida aqui'), cria('p', 'suave', 'O personal não mediu essa parte, então o app não inventa um valor.'));
-      if (!r) return detalhe.append(cria('strong', '', 'Toque numa parte do corpo'), cria('p', 'suave', RESUMO[modo]));
+      if (grupo) {
+        const ul = cria('ul', 'c3-valores');
+        const doGrupo = rs.filter(x => aceso(x.k));
+        for (const x of doGrupo) {
+          const li = cria('li'), v = cria('b', '', `${num(x.v)} ${x.unidade}`);
+          if (comparar) v.append(cria('small', '', mudou(x)));
+          li.append(amostra(x.cor), cria('span', '', x.nome), v); ul.append(li);
+        }
+        // Uma medida só, ou antebraço (que não tem dobra): vale a explicação da própria parte.
+        const propria = doGrupo.length === 1 || doGrupo[0].k.startsWith('antebraco');
+        return detalhe.append(cria('strong', '', grupo.nome), ul, cria('p', 'suave', propria ? explicacao(modo, doGrupo[0], atual) : RESUMO[modo]));
+      }
+      if (!r) return detalhe.append(cria('strong', '', grupos.hidden ? 'Toque numa parte do corpo' : 'Toque num grupo ou numa parte do corpo'), cria('p', 'suave', RESUMO[modo]));
       detalhe.append(cria('strong', '', r.ponto ? `${r.nome} (dobra ${r.ponto})` : r.nome), cria('p', 'c3-num', `${num(r.v)} ${r.unidade}`));
       if (comparar) detalhe.append(cria('p', '', r.a == null ? `Não foi medido em ${anterior.data}, então ainda não dá para comparar.`
         : r.claro ? `Era ${num(r.a)} em ${anterior.data}. Mudou ${sinal(r.d)} ${r.unidade}.`
           : `Era ${num(r.a)} em ${anterior.data}. A diferença de ${sinal(r.d)} ${r.unidade} é pequena demais para afirmar que mudou: medir de novo já pode dar isso.`));
       detalhe.append(cria('p', 'suave', explicacao(modo, r, atual)));
     }
+    const mudou = (r) => r.a == null ? 'sem comparação' : r.claro ? `${sinal(r.d)} ${r.unidade}` : 'sem mudança clara';
     const amostra = (cor) => { const q = cria('i', 'c3-cor'); q.style.backgroundColor = cor; return q; };
     function mostrarLegenda(rs) {
       const item = (cor, texto) => { const d = cria('div'); d.append(amostra(cor), cria('span', '', texto)); legenda.append(d); };
@@ -532,13 +562,17 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
     }
     function tela(semMedida = false) {
       const rs = regioes(modo, atual, anterior, comparar);
+      const temGrupo = (g) => !!g[modo]?.some(k => rs.some(r => r.k === k));
+      if (grupo && !temGrupo(grupo)) grupo = null;
+      for (const [g, b] of bGrupo) { b.hidden = !temGrupo(g); b.setAttribute('aria-pressed', String(g === grupo)); }
+      grupos.hidden = !bGrupo.some(([, b]) => !b.hidden);
       for (const [k, b] of Object.entries(bModo)) b.setAttribute('aria-pressed', String(k === modo));
       bHoje.setAttribute('aria-pressed', String(!comparar)); bMudou?.setAttribute('aria-pressed', String(comparar)); bGirar.setAttribute('aria-pressed', String(girando));
       caixaAmplia.hidden = !comparar; tituloLista.textContent = `Ver em lista: ${TITULO[modo].toLowerCase()}`;
       ul.replaceChildren(...rs.map(r => {
         const li = cria('li'), b = botao('', () => escolher(r.k)), v = cria('b', '', `${num(r.v)} ${r.unidade}`);
-        if (comparar) v.append(cria('small', '', r.a == null ? 'sem comparação' : r.claro ? `${sinal(r.d)} ${r.unidade}` : 'sem mudança clara'));
-        b.setAttribute('aria-pressed', String(sel === r.k)); b.append(amostra(r.cor), cria('span', '', r.nome), v); li.append(b); return li;
+        if (comparar) v.append(cria('small', '', mudou(r)));
+        b.setAttribute('aria-pressed', String(aceso(r.k))); b.append(amostra(r.cor), cria('span', '', r.nome), v); li.append(b); return li;
       }));
       mostrarLegenda(rs); mostrarDetalhe(rs, semMedida);
       if (!pintor) return;
@@ -546,8 +580,15 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       recalcularForma(); pintar(rs); montarFitas(rs); sujo = true;
     }
     const VISTA = { subescapular: Math.PI, triceps: Math.PI - 0.5, quadril: Math.PI, axilar_media: -0.95, suprailiaca: -0.8, panturrilha: Math.PI };
+    function escolherGrupo(g) {
+      grupo = grupo === g ? null : g; sel = null;
+      olharGrupo(); tela();
+      if (grupo && !visivel) palco.scrollIntoView({ block: 'nearest' });   // corpo fora da tela: volta até ele
+    }
+    /** Vira o corpo para o lado em que o grupo aparece; sem lado definido, deixa girando. */
+    function olharGrupo() { if (grupo?.[modo]?.length) { alvo = grupo.vista[modo]; girando = alvo === null; } }
     function escolher(k, girar = true) {
-      sel = sel === k ? null : k;
+      sel = sel === k ? null : k; grupo = null;
       if (sel) { girando = false; if (girar) alvo = modo === 'medidas' ? (k.endsWith('_d') ? 0.35 : k.endsWith('_e') ? -0.35 : -0.2) : VISTA[k] ?? (k.startsWith('panturrilha') ? Math.PI : k.endsWith('_d') ? 0.35 : -0.3); }
       tela();
     }
@@ -567,7 +608,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       const z = pintor.zonaEm(Math.round((e.clientX - q.left) * s), Math.round(canvas.height - (e.clientY - q.top) * s)), k = z && z[modo];
       sujo = true;
       if (k && regioes(modo, atual, anterior, comparar).some(r => r.k === k)) escolher(k, false);
-      else { sel = null; tela(!!z && !z.osso && modo !== 'medidas'); }
+      else { sel = grupo = null; tela(!!z && !z.osso && modo !== 'medidas'); }
     });
 
     // Nitidez: até 3 pontos por pixel no celular. Se o aparelho não acompanhar (menos de 25 quadros por segundo), baixa sozinha.
@@ -588,7 +629,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       let cor = false;
       for (let i = 0; i < palAtual.length; i++) { const d = palAlvo[i] - palAtual[i]; if (Math.abs(d) > 0.002) { palAtual[i] += d * Math.min(1, dt * 8); cor = true; } palBytes[i] = Math.round(palAtual[i] * 255); }
       if (cor) { pintor.paleta(palBytes); sujo = true; }
-      if (!sujo && !sel) { seguidos = soma = 0; return; }                // nada mudou: não gasta bateria
+      if (!sujo && !temEscolha()) { seguidos = soma = 0; return; }                // nada mudou: não gasta bateria
       sujo = false; soma += dt;
       if (++seguidos === 24) { if (soma / 24 > 0.04 && nitidez > 1.5) nitidez = Math.max(1.5, Math.min(nitidez, dp) - 0.5); seguidos = soma = 0; }
       const cam = camera(yaw, pitch, w / a);
@@ -618,7 +659,7 @@ precision highp float;in vec3 vn;in vec3 c;out vec4 o;void main(){vec3 n=normali
       } catch (e) { falhou(e); }
     })();
     // Leitura do estado, só para os testes automáticos.
-    no.estado = () => ({ nitidez, modo, comparar, sel, girando, yaw, pronto: !!pintor, perimetros: m && pos ? Object.fromEntries(Object.keys(FITA).map(k => [k, perimetro(contorno(m, pos, k)) * altura / ALTURA_MODELO * 100])) : null });
+    no.estado = () => ({ nitidez, modo, comparar, sel, grupo: grupo?.nome ?? null, girando, yaw, pronto: !!pintor, perimetros: m && pos ? Object.fromEntries(Object.keys(FITA).map(k => [k, perimetro(contorno(m, pos, k)) * altura / ALTURA_MODELO * 100])) : null });
     return no;
   }
 

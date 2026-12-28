@@ -1,9 +1,9 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 7: corpo 3D, panturrilha e antebraço)
+   Saúde em dia · app.js (versão 9: grupos no corpo 3D e músculo total em kg)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
-   % de gordura, fotos, gráfico de evolução e corpo 3D); remédios e suplementos; compartilhar no WhatsApp;
+   % de gordura, músculo total, fotos, gráfico de evolução e corpo 3D); remédios e suplementos; compartilhar no WhatsApp;
    cópia no aparelho para ver sem internet.
 
    Mesma base do Receitas na mão (GitHub Pages + Supabase + login
@@ -27,7 +27,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '8';  // Corpo 3D em metal, com fibras e cabeça lisa (27/12/2026)
+const VERSAO = '9';  // Botões de grupo no corpo 3D e músculo total em kg (27/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -923,7 +923,48 @@ function composicao(av) {
     r.massaGorda = peso * r.gordura / 100;
     r.massaMagra = peso - r.massaGorda;
   }
+  Object.assign(r, musculoTotal(av, medias));
   return r;
+}
+
+/** Altura (m) mais recente das medições de IMC. */
+const alturaAtual = () => Number(estado.dados?.medidas?.find(x => Number(x.altura_m) > 0)?.altura_m) || null;
+
+/**
+ * Músculo total em kg: Lee e outros (2000), modelo 1, comparado pelos autores com ressonância magnética
+ * (erro padrão de 2,2 kg). https://pubmed.ncbi.nlm.nih.gov/10966902/
+ * Cada circunferência entra sem a gordura: fita (cm) menos π × dobra (cm). Lado direito, como nos estudos.
+ * Termo do sexo: homem, como na equação do % de gordura acima. O ajuste por etnia do estudo não é usado.
+ * O estudo só incluiu adultos com IMC abaixo de 30; fora disso o app não calcula.
+ */
+const PARTES_MUSCULO = [['braco_d', 'triceps', 0.00744, 'a fita do braço direito', 'a dobra do tríceps'],
+  ['coxa_d', 'coxa', 0.00088, 'a fita da coxa direita', 'a dobra da coxa'],
+  ['panturrilha_d', 'panturrilha', 0.00441, 'a fita da panturrilha direita', 'a dobra da panturrilha']];
+function musculoTotal(av, medias, altura = alturaAtual()) {
+  const c = av?.circunferencias || {}, idade = Number(av?.idade_anos), peso = Number(av?.peso_kg), falta = [];
+  let soma = 0;
+  for (const [fita, dobra, peso_, nomeFita, nomeDobra] of PARTES_MUSCULO) {
+    const temFita = Number(c[fita]) > 0;
+    if (!temFita) falta.push(nomeFita);
+    if (medias[dobra] == null) falta.push(nomeDobra);
+    if (temFita && medias[dobra] != null) soma += peso_ * Math.max(0, Number(c[fita]) - Math.PI * medias[dobra] / 10) ** 2;
+  }
+  if (!altura) falta.push('a altura (em Medidas, IMC)');
+  if (!(idade > 0)) falta.push('a idade');
+  if (falta.length) return { musculo: null, musculoFalta: falta, musculoFora: false };
+  if (peso / altura ** 2 >= 30) return { musculo: null, musculoFalta: [], musculoFora: true };
+  return { musculo: altura * soma + 2.4 - 0.048 * idade + 7.8, musculoFalta: [], musculoFora: false };
+}
+const listaE = (l) => l.length > 1 ? l.slice(0, -1).join(', ') + ' e ' + l[l.length - 1] : l[0] || '';
+/** Bloco "Músculo total" do cartão da avaliação. */
+function blocoMusculo(r, ra) {
+  if (r.musculo == null) return el('div', { class: 'musculo-total' }, el('small', { text: 'Músculo total' }),
+    el('p', { class: 'suave sem-margem', text: r.musculoFora ? 'Não calculado: a fórmula vale para IMC abaixo de 30.' : `Falta medir ${listaE(r.musculoFalta)}.` }));
+  const v = ra?.musculo != null ? variacao(r.musculo, ra.musculo, ' kg') : '';
+  return el('div', { class: 'musculo-total' }, el('small', { text: 'Músculo total (estimativa)' }),
+    el('b', {}, numeroCurto(r.musculo) + ' kg', v ? el('i', { class: 'variacao', text: ' ' + v }) : null),
+    el('p', { class: 'suave sem-margem', text: 'Conta com a fita e a dobra do braço, da coxa e da panturrilha do lado direito (Lee, 2000). Pode errar cerca de 2 kg: olhe a tendência entre avaliações. ' +
+      'É menor que a massa magra porque ela soma também ossos, órgãos e água.' }));
 }
 
 /** Número sem zeros sobrando: 47 → "47"; 3,333 → "3,3". */
@@ -942,8 +983,9 @@ function somarDias(iso, dias) {
   return d.toISOString().slice(0, 10);
 }
 
-/** Cintura maior que o abdômen não combina com os pontos de medida: avisa, sem mudar nada. */
+/** Cintura maior que o abdômen não combina com os pontos de medida: avisa, sem mudar nada. Some depois de marcada como conferida. */
 function avisoCintura(circ) {
+  if (circ?.cintura_conferida) return null;
   const c = Number(circ?.cintura), a = Number(circ?.abdomen);
   return c > 0 && a > 0 && c > a
     ? `Cintura (${numeroCurto(c)} cm) maior que o abdômen (${numeroCurto(a)} cm). A cintura é a parte mais estreita, então deveria ser a menor. Os números podem estar trocados ou a fita passou em outra altura: confirme com o personal.`
@@ -972,7 +1014,7 @@ function cartaoCorpo3D(av, ant, r, ra, proxima) {
     circ: Object.fromEntries(CIRCUNFERENCIAS.map(([k]) => [k, Number(a.circunferencias?.[k])]).filter(([, n]) => n > 0)) });
   const atual = av ? paraDesenho(av, r) : null;
   if (!window.Corpo3D || !atual || (!Object.keys(atual.circ).length && !Object.values(atual.dobras).some(v => v != null))) return null;
-  const altura = Number(estado.dados.medidas.find(x => Number(x.altura_m) > 0)?.altura_m) || undefined;
+  const altura = alturaAtual() || undefined;
   return el('section', { class: 'cartao' },
     el('div', { class: 'titulo-linha' }, el('h2', { text: 'Corpo 3D' }), el('span', { class: 'suave', text: dataBr(av.data) })),
     window.Corpo3D.montar({ atual, anterior: ant ? paraDesenho(ant, ra) : null, altura,
@@ -1000,6 +1042,7 @@ function telaAcademia(idVer = null) {
       el('div', {}, el('small', { text: 'Massa gorda' }), el('b', { text: numeroCurto(r.massaGorda) + ' kg' })),
       el('div', {}, el('small', { text: 'Soma das 7 dobras' }), el('b', { text: numeroCurto(r.soma) + ' mm' })))
       : el('p', { class: 'faixa', text: 'O % de gordura precisa das 7 dobras. Toque em "Corrigir" para completar.' }),
+    blocoMusculo(r, ra),
     ra?.gordura != null && r.gordura != null ? el('p', { class: 'sem-margem' },
       `Desde ${dataBr(ant.data)}: gordura ${variacao(r.gordura, ra.gordura, ' ponto(s)')}, massa magra ${variacao(r.massaMagra, ra.massaMagra, ' kg')}, ` +
       `massa gorda ${variacao(r.massaGorda, ra.massaGorda, ' kg')}, soma das dobras ${variacao(r.soma, ra.soma, ' mm')}.`) : null,
@@ -1065,7 +1108,7 @@ function telaAcademia(idVer = null) {
 // de referência (decisão de 17/12), eixo de datas real e até 2 séries
 // (cintura do personal e cintura no umbigo, separadas).
 // ---------------------------------------------------------------------
-const SERIES_ACADEMIA = [['gordura', '% gordura'], ['dobras', 'Soma das dobras'], ['magra', 'Massa magra'], ['peso', 'Peso'], ['cintura', 'Cintura']];
+const SERIES_ACADEMIA = [['gordura', '% gordura'], ['dobras', 'Soma das dobras'], ['magra', 'Massa magra'], ['musculo', 'Músculo total'], ['peso', 'Peso'], ['cintura', 'Cintura']];
 let serieAcademia = 'gordura';
 
 function pontosValidos(lista) {
@@ -1082,6 +1125,7 @@ function dadosSerieAcademia(chave) {
   switch (chave) {
     case 'dobras': return { titulo: 'Soma das 7 dobras', unidade: 'mm', casas: 1, quem: 'avaliação', series: [{ nome: 'Soma', pontos: daAv((a, r) => r.soma) }] };
     case 'magra': return { titulo: 'Massa magra', unidade: 'kg', casas: 1, quem: 'avaliação', series: [{ nome: 'Massa magra', pontos: daAv((a, r) => r.massaMagra) }] };
+    case 'musculo': return { titulo: 'Músculo total (estimativa)', unidade: 'kg', casas: 1, quem: 'avaliação', series: [{ nome: 'Músculo total', pontos: daAv((a, r) => r.musculo) }] };
     case 'peso': {
       // Peso: medições do IMC (que já recebem o peso das avaliações) e avaliações sem medição no mesmo dia.
       const datas = new Set(med.map(m => String(m.data).slice(0, 10)));
@@ -1242,10 +1286,14 @@ function telaFormularioAvaliacao(idEditar = null) {
   const campoAltura = entrada('a-altura', ultimaMedida ? numeroBr(ultimaMedida.altura_m, 2) : '', 'Ex.: 1,76');
   const previa = el('p', { class: 'previa', role: 'status' });
   const alertaCintura = el('p', { class: 'faixa', role: 'status', id: 'a-alerta-cintura', hidden: true });
+  // As duas medidas podem estar certas mesmo assim: a marca fica junto das circunferências e o aviso para de aparecer.
+  const campoConferida = el('input', { id: 'a-cintura-conferida', type: 'checkbox', checked: !!base?.circunferencias?.cintura_conferida });
+  const caixaConferida = el('label', { class: 'marcar conferida', for: 'a-cintura-conferida', hidden: true }, campoConferida, el('span', { text: 'Conferi: a cintura e o abdômen estão certos' }));
 
   function lerForm() {
     const circunferencias = {}, dobras = {};
     for (const [k] of CIRCUNFERENCIAS) { const n = lerNumero(circ[k].value); if (n !== null) circunferencias[k] = n; }
+    if (campoConferida.checked && avisoCintura(circunferencias)) circunferencias.cintura_conferida = true;
     for (const [k] of DOBRAS_TODAS) { const l = dob[k].map(c => lerNumero(c.value)).filter(n => n !== null); if (l.length) dobras[k] = l; }
     const idade = lerNumero(campoIdade.value);
     return { data: campoData.value, avaliador: campoAvaliador.value.trim() || null, idade_anos: idade, peso_kg: lerNumero(campoPeso.value),
@@ -1254,7 +1302,7 @@ function telaFormularioAvaliacao(idEditar = null) {
   function calcular() {
     const v = lerForm();
     const alerta = avisoCintura(v.circunferencias);
-    alertaCintura.hidden = !alerta; alertaCintura.textContent = alerta || '';
+    alertaCintura.hidden = !alerta; alertaCintura.textContent = alerta || ''; caixaConferida.hidden = !alerta && !v.circunferencias.cintura_conferida;
     for (const [k] of DOBRAS_TODAS) { const md = mediaDobra(v.dobras[k]); mediasTexto[k].textContent = md != null && (v.dobras[k] || []).length > 1 ? `média ${numeroCurto(md)} mm` : ''; }
     const r = composicao(v);
     const faltam = DOBRAS.filter(([k]) => r.medias[k] == null).length;
@@ -1262,7 +1310,9 @@ function telaFormularioAvaliacao(idEditar = null) {
       ? `Soma das dobras ${numeroCurto(r.soma)} mm · gordura ${numeroCurto(r.gordura)}% · massa magra ${numeroCurto(r.massaMagra)} kg · massa gorda ${numeroCurto(r.massaGorda)} kg.`
       : faltam ? `Faltam ${faltam} dobra(s) para calcular o % de gordura.` : 'Informe peso e idade para calcular.';
   }
+  for (const k of ['cintura', 'abdomen']) circ[k].addEventListener('input', () => { campoConferida.checked = false; });   // número novo: conferir de novo
   for (const c of [campoIdade, campoPeso, ...Object.values(circ), ...Object.values(dob).flat()]) c.addEventListener('input', calcular);
+  campoConferida.addEventListener('change', calcular);
   calcular();
 
   const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar');
@@ -1276,12 +1326,12 @@ function telaFormularioAvaliacao(idEditar = null) {
     el('h2', { text: 'Circunferências (cm)' }),
     el('div', { class: 'linha-campos' }, CIRCUNFERENCIAS.map(([k, nome]) => el('div', { class: 'campo' }, el('label', { for: 'a-c-' + k, text: nome }), circ[k],
       ONDE_MEDIR[k] ? el('small', { text: ONDE_MEDIR[k] }) : null))),
-    alertaCintura,
+    alertaCintura, caixaConferida,
     el('h2', { text: 'Dobras cutâneas (mm)' }),
     el('p', { class: 'suave', text: 'Até 3 leituras por ponto, como o personal anota (ex.: 4/7/8). Vale a média.' }),
     DOBRAS_TODAS.map(([k, nome]) => el('div', { class: 'campo' },
       el('label', { for: `a-d-${k}-1`, text: nome }), el('div', { class: 'leituras' }, dob[k]), mediasTexto[k],
-      k === 'panturrilha' ? el('small', { text: 'Opcional. Parte de dentro da perna, na maior volta. Não entra no % de gordura.' }) : null)),
+      k === 'panturrilha' ? el('small', { text: 'Parte de dentro da perna, na maior volta. Entra no músculo total, não no % de gordura.' }) : null)),
     previa,
     existente ? null : el('section', { class: 'cartao' },
       el('label', { class: 'campo marcar', for: 'a-imc' }, campoNoImc, el('span', { text: 'Registrar este peso também no IMC' })),
