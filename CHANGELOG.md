@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## Versão 13 (29/12/2026) · Halter e importação protegida
+
+- **Academia** com um halter no rodapé, no lugar da balança.
+- **Importar do app Saúde:** o iPhone às vezes exporta um arquivo incompleto. Agora o arquivo só completa o dia: não apaga um valor que já está no app nem troca os passos por um número menor. A tela avisa em quantos dias isso aconteceu.
+- Sem script novo no banco. O backup não mudou.
+
 ## Versão 12 (28/12/2026) · Aba Relógio
 
 - **Aba Relógio** no rodapé, junto das outras 5. O cartão do Início continua, com o botão de colar.

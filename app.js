@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 12: aba Relógio)
+   Saúde em dia · app.js (versão 13: importação protegida)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
@@ -29,7 +29,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '12';  // Aba Relógio, busca por data ou período e passos do relógio (28/12/2026)
+const VERSAO = '13';  // Halter na Academia; importar não apaga nem diminui o que já está no app (29/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -1376,6 +1376,7 @@ function telaTreino(dia) {
 //   importar = o arquivo que o app Saúde exporta (ZIP). Ele é lido neste
 //              aparelho, aos pedaços; só o resumo de cada dia vai ao banco.
 // Uma linha por dia. O que foi corrigido à mão não é trocado pela importação.
+// Versão 13: o arquivo pode vir incompleto; ele completa o dia, mas não apaga nem diminui o que está no app.
 // ---------------------------------------------------------------------
 const LIMITES_RELOGIO = { passos: [0, 200000], sono_min: [1, 1440], bat_menor: [20, 250], bat_maior: [20, 250] };
 const VALORES_RELOGIO = Object.keys(LIMITES_RELOGIO);
@@ -1645,16 +1646,28 @@ async function lerExportacaoSaude(arquivo, desde, avisar) {
   return { dias, exportado_em: new Date(exportado.replace(/^(\S+) (\S+) ([+-]\d{2})(\d{2})$/, '$1T$2$3:$4')).toISOString() };
 }
 
-/** Compara o arquivo com o banco: o que é novo, o que muda e o que fica como está. */
+/** Junta o dia do arquivo com o do app. Os passos e a faixa de batimentos de um dia só crescem: número menor
+ *  no arquivo quer dizer arquivo incompleto, e vale o do app. O sono do arquivo, quando existe, substitui. */
+function juntarDia(d, ja) {
+  const escolher = (k, conta) => d[k] == null ? ja[k] ?? null : ja[k] == null ? d[k] : conta(d[k], ja[k]);
+  return { data: d.data, passos: escolher('passos', Math.max), sono_min: d.sono_min ?? ja.sono_min ?? null,
+    bat_menor: escolher('bat_menor', Math.min), bat_maior: escolher('bat_maior', Math.max) };
+}
+
+/** Compara o arquivo com o banco: o que é novo, o que muda e o que fica como está. "guardados" = dias em que o app tem mais que o arquivo. */
 function planejarImportacao(dias, exportadoEm, atuais) {
-  const p = { inserir: [], atualizar: [], iguais: 0, manuais: 0, maisNovos: 0 }, porDia = relogioPorDia(atuais);
+  const p = { inserir: [], atualizar: [], iguais: 0, manuais: 0, maisNovos: 0, guardados: 0 }, porDia = relogioPorDia(atuais);
   for (const d of dias) {
     const ja = porDia.get(d.data);
     if (!ja) p.inserir.push(d);
     else if (ja.origem === 'manual') p.manuais++;
     else if (mesmosValores(d, ja)) p.iguais++;
     else if (Date.parse(ja.lido_em) > Date.parse(exportadoEm)) p.maisNovos++;
-    else p.atualizar.push({ ...d, id: ja.id });
+    else {
+      const junto = juntarDia(d, ja);
+      if (!mesmosValores(junto, d)) p.guardados++;
+      if (mesmosValores(junto, ja)) p.iguais++; else p.atualizar.push({ ...junto, id: ja.id });
+    }
   }
   return p;
 }
@@ -1690,6 +1703,7 @@ function cartaoImportarRelogio(aoMudar) {
     const partes = [p.inserir.length ? plural(p.inserir.length, 'dia novo', 'dias novos') : null, p.atualizar.length ? `${p.atualizar.length} a atualizar` : null, p.iguais ? `${p.iguais} já no app` : null,
       p.manuais ? `${plural(p.manuais, 'corrigido', 'corrigidos')} à mão (não muda)` : null, p.maisNovos ? `${p.maisNovos} com dado mais novo no app (não muda)` : null].filter(Boolean).join(', ');
     trocarFilhos(resultado, el('p', { class: 'suave', text: partes[0].toUpperCase() + partes.slice(1) + '.' }),
+      p.guardados ? el('p', { class: 'suave', text: `Em ${plural(p.guardados, 'dia', 'dias')}, o app tem mais dados que o arquivo: esses dados ficam como estão.` }) : null,
       mudam ? el('button', { type: 'button', class: 'botao principal', onclick: (ev) => salvar(ev.target, p, exportadoEm) }, `Salvar ${plural(mudam, 'dia', 'dias')}`) : null);
   }
   async function salvar(botao, p, exportadoEm) {
