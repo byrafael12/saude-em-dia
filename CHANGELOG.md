@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## Versão 12 (28/12/2026) · Aba Relógio
+
+- **Aba Relógio** no rodapé, junto das outras 5. O cartão do Início continua, com o botão de colar.
+- **Buscar uma data:** mostra o dia escolhido e os 7 dias que terminam nele, em Passos, Sono e Dia a dia. Os botões andam de 7 em 7 dias ou voltam para hoje.
+- **Buscar um período** (de, até): mostra a média de passos por dia, a média de sono por noite, o menor e o maior batimento, os gráficos e todos os dias do período. Acima de 31 dias, os gráficos mostram a média por semana; acima de cerca de 6 meses, por mês; acima de 3 anos, por ano.
+- **Dia a dia** abre nos últimos 7 dias e mostra também os que estão sem dados, para preencher à mão.
+- **Passos do relógio:** na importação, valem os do relógio. Se o iPhone contou mais no dia (relógio sem bateria ou fora do pulso), valem os dele. Nunca somados. Para corrigir os dias já importados, é só importar o mesmo arquivo de novo.
+- O texto do Atalho aceita também as linhas "passos do relógio" e "passos do iPhone".
+- Noite sem dado no texto do Atalho ("sono: 0 min") não barra mais os passos e os batimentos: o sono fica como estava.
+- Sem script novo no banco. O backup não mudou.
+
 ## Versão 11 (28/12/2026) · Dados do relógio
 
 - **Relógio** no Início: passos, sono e batimentos do último dia, com o botão **Colar dados do relógio**. O Atalho do iPhone copia o resumo do dia, e um toque grava. Colar de novo no mesmo dia atualiza, sem repetir.

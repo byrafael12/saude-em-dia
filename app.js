@@ -1,5 +1,5 @@
 /* =====================================================================
-   Saúde em dia · app.js (versão 11: dados do relógio)
+   Saúde em dia · app.js (versão 12: aba Relógio)
    Login Google; exames com laudo escaneado pela câmera (vira PDF no
    próprio aparelho) ou enviado como arquivo; medidas para o IMC (peso,
    altura e cintura); avaliações do personal (circunferências, dobras,
@@ -29,7 +29,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '11';  // Relógio: passos, sono e batimentos (28/12/2026)
+const VERSAO = '12';  // Aba Relógio, busca por data ou período e passos do relógio (28/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -1369,6 +1369,7 @@ function telaTreino(dia) {
 
 // ---------------------------------------------------------------------
 // Relógio: passos, sono e batimentos por dia (versão 11, 28/12/2026)
+// Versão 12: aba própria, busca por data ou período e passos do relógio em vez dos do iPhone.
 // O navegador não lê o app Saúde do iPhone. Os dados entram de 2 jeitos:
 //   colar    = o Atalho "Dados do relógio" copia o resumo do dia como
 //              texto, e um toque cola aqui;
@@ -1380,7 +1381,9 @@ const LIMITES_RELOGIO = { passos: [0, 200000], sono_min: [1, 1440], bat_menor: [
 const VALORES_RELOGIO = Object.keys(LIMITES_RELOGIO);
 const ORIGENS_RELOGIO = ['atalho', 'arquivo', 'manual'];
 const DATA_MINIMA_RELOGIO = '2015-01-01';
-const DIAS_TABELA_RELOGIO = 30;
+// Busca da aba Relógio. As duas voltam a vazio ao sair da aba.
+let fimRelogio = '';   // a data escolhida, ou o último dia do período; vazio = hoje
+let iniRelogio = '';   // primeiro dia do período; vazio = busca por uma data só
 const MES_CURTO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 
 const milhar = (n) => Number(n).toLocaleString('pt-BR');
@@ -1429,31 +1432,37 @@ function inteiroRelogio(texto) {
   const s = m[0].replace(/[\s\u00a0\u202f]/g, '').replace(/[.,]+$/, '');
   return Math.round(/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s) ? Number(s.replace(/\./g, '').replace(',', '.')) : Number(s.replace(',', '.')));
 }
-/** Sono em minutos: "7:30", "7h30", "7 h 30 min", "7,5" (horas), "450 min" ou segundos. */
+/** Sono em minutos: "7:30", "7h30", "7 h 30 min", "7,5" (horas), "450 min" ou segundos.
+    Zero ou só a unidade ("0 min", "min") é noite sem dado: null, para não barrar os passos e os batimentos. */
 function lerSono(texto) {
   const t = String(texto ?? '').trim().toLowerCase().replace(/[\u00a0\u202f]/g, ' ');
-  if (!t) return null;
+  if (/^(?:h|horas?|hrs?|min|minutos?|s|seg|segundos?)?\.?$/.test(t)) return null;
   let m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t) || /^(\d{1,2})\s*h(?:oras?|rs?)?\s*(?:e\s*)?(?:(\d{1,2})\s*(?:m\w*)?)?\.?$/.exec(t);
-  if (m) return Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) : NaN;
+  if (m) return Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) || null : NaN;
   m = /^(\d+(?:[.,]\d+)?)\s*(h\w*|min\w*|s\w*)?\.?$/.exec(t);
   if (!m) return NaN;
-  const n = Number(m[1].replace(',', '.')), un = m[2]?.[0] || (n <= 24 ? 'h' : n <= 1440 ? 'm' : 's');
-  return Math.round(un === 'h' ? n * 60 : un === 'm' ? n : n / 60);
+  const milharComPonto = m[2] && m[2][0] !== 'h' && /^\d{1,2}\.\d{3}$/.test(m[1]);   // "1.020 min" = 1020
+  const n = Number(milharComPonto ? m[1].replace('.', '') : m[1].replace(',', '.')), un = m[2]?.[0] || (n <= 24 ? 'h' : n <= 1440 ? 'm' : 's');
+  return Math.round(un === 'h' ? n * 60 : un === 'm' ? n : n / 60) || null;
 }
 
-/** Lê o texto do Atalho. Devolve { data, valores, lido_em } ou { erro }. */
+/** Lê o texto do Atalho. Devolve { data, valores, lido_em } ou { erro }.
+    Se o texto trouxer "passos do relógio" e "passos do iPhone", vale o maior: são os mesmos passos, contados 2 vezes. */
 function lerTextoRelogio(texto) {
-  const campos = {};
+  const campos = {}, porFonte = [];
   for (const linha of String(texto || '').slice(0, 5000).split(/\r?\n/)) {
     const m = /^\s*([^:]{3,40}):(.*)$/.exec(linha);
     if (!m) continue;
     const nome = m[1].normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase(), valor = m[2].trim();
     if (nome === 'data') campos.data = valor;
     else if (nome === 'passos') campos.passos = inteiroRelogio(valor);
+    else if (/^passos (?:[dn]o )?(?:relogio|iphone)$/.test(nome)) porFonte.push(inteiroRelogio(valor));
     else if (/^batimento (menor|minimo)$/.test(nome)) campos.bat_menor = inteiroRelogio(valor);
     else if (/^batimento (maior|maximo)$/.test(nome)) campos.bat_maior = inteiroRelogio(valor);
     else if (nome === 'sono') campos.sono_min = lerSono(valor);
   }
+  const contados = porFonte.filter(v => v !== null);
+  if (contados.length) campos.passos = Math.max(...contados);
   const t = (campos.data || '').toLowerCase();
   const n = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t), e = n ? null : /(\d{1,2}) de ([a-zç]{3})[a-zç.]* de (\d{4})/.exec(t);
   if (!n && !e) return { erro: 'Este texto não é do Atalho "Dados do relógio".' };
@@ -1623,11 +1632,13 @@ async function lerExportacaoSaude(arquivo, desde, avisar) {
     noites.set(dia, (noites.get(dia) || 0) + b.dormidos);
   }
 
+  // Passos: o relógio e o iPhone contam os mesmos passos, por isso nunca se somam. Vale a fonte que contou mais:
+  // quase sempre o relógio; o iPhone, quando o relógio ficou sem bateria ou fora do pulso.
   const dias = [], hoje = hojeIso();
   for (const data of [...new Set([...passos.keys(), ...batimentos.keys(), ...noites.keys()])].sort()) {
     if (data < desde || data > hoje || !diaValido(data)) continue;
     const p = passos.get(data), sono = Math.round(noites.get(data) || 0);
-    const d = { data, passos: p ? Math.round(p.get('iPhone') ?? Math.max(...p.values())) : null, sono_min: sono >= 1 ? sono : null,
+    const d = { data, passos: p ? Math.round(Math.max(...p.values())) : null, sono_min: sono >= 1 ? sono : null,
       bat_menor: batimentos.get(data)?.[0] ?? null, bat_maior: batimentos.get(data)?.[1] ?? null };
     if (!erroRelogio(d)) dias.push(d);
   }
@@ -1710,88 +1721,205 @@ function cartaoImportarRelogio(aoMudar) {
 
 // ----- Telas ----------------------------------------------------------
 
-/** Último dia com dado, em 3 quadros, e o botão de colar. No Início e no topo da tela do relógio. */
+/** O que a aba mostra: o período escolhido, ou os 7 dias que terminam na data escolhida (ou hoje). */
+function janelaRelogio() {
+  const hoje = hojeIso(), fim = fimRelogio || hoje, ini = iniRelogio || somarDias(fim, -6);
+  return { ini, fim, hoje, periodo: !!iniRelogio, n: Math.round((Date.parse(fim) - Date.parse(ini)) / 86400000) + 1 };
+}
+const diasDaJanela = (j) => Array.from({ length: j.n }, (_, i) => somarDias(j.ini, i));
+
+/** Média só dos dias com dado. Os passos de hoje ficam de fora, porque o dia não acabou; a noite de hoje, não. */
+function mediaRelogio(lista, ehSono) {
+  const contam = lista.filter(x => x.v != null && (ehSono || x.data !== hojeIso()));
+  return { n: contam.length, valor: contam.length ? Math.round(contam.reduce((s, x) => s + x.v, 0) / contam.length) : null };
+}
+
+/** 3 quadros e o botão de colar. No Início e na aba: o último dia com dado; com busca, a data escolhida ou o resumo do período. */
 function cartaoRelogio(noInicio) {
+  const j = janelaRelogio(), periodo = !noInicio && j.periodo, escolhido = noInicio || periodo ? '' : fimRelogio;
   const quando = el('span', { class: 'suave' }), area = el('div');
+  function doPeriodo(dias) {
+    const lista = diasDaJanela(j).map(data => ({ data, ...dias.get(data) })), media = (k) => mediaRelogio(lista.map(x => ({ data: x.data, v: x[k] })), k === 'sono_min').valor;
+    const valores = (k) => lista.map(x => x[k]).filter(v => v != null), menores = valores('bat_menor'), maiores = valores('bat_maior');
+    return { passos: media('passos'), sono_min: media('sono_min'), bat_menor: menores.length ? Math.min(...menores) : null, bat_maior: maiores.length ? Math.max(...maiores) : null };
+  }
   function desenhar() {
-    const ultimo = [...relogioPorDia().values()].sort((x, y) => (x.data < y.data ? 1 : -1))[0];
-    quando.textContent = !ultimo ? '' : (ultimo.data === hojeIso() ? 'Hoje' : dataBr(ultimo.data)) + (ultimo.origem === 'atalho' ? `, às ${horaBr(ultimo.lido_em)}` : '');
+    const dias = relogioPorDia(), d = periodo ? doPeriodo(dias) : escolhido ? dias.get(escolhido) || {} : [...dias.values()].sort((x, y) => (x.data < y.data ? 1 : -1))[0];
+    quando.textContent = periodo ? plural(j.n, 'dia', 'dias') : escolhido ? new Date(escolhido + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long' })
+      : !d ? '' : (d.data === hojeIso() ? 'Hoje' : dataBr(d.data)) + (d.origem === 'atalho' ? `, às ${horaBr(d.lido_em)}` : '');
     const quadro = (nome, valor) => el('div', {}, el('small', { text: nome }), el('b', { text: valor ?? 'n/d' }));
-    trocarFilhos(area, ultimo ? el('div', { class: 'resumo' }, quadro('Passos', ultimo.passos != null ? milhar(ultimo.passos) : null),
-      quadro('Sono', ultimo.sono_min != null ? horasTexto(ultimo.sono_min) : null),
-      quadro('Batimentos', ultimo.bat_menor != null || ultimo.bat_maior != null ? `${ultimo.bat_menor ?? '?'} a ${ultimo.bat_maior ?? '?'}` : null))
-      : el('p', { class: 'suave', text: 'Nenhum dado ainda. No iPhone, execute o Atalho "Dados do relógio" e toque no botão abaixo.' }));
+    trocarFilhos(area, d ? el('div', { class: 'resumo' }, quadro('Passos', d.passos != null ? milhar(d.passos) : null),
+      quadro('Sono', d.sono_min != null ? horasTexto(d.sono_min) : null),
+      quadro('Batimentos', d.bat_menor != null || d.bat_maior != null ? `${d.bat_menor ?? '?'} a ${d.bat_maior ?? '?'}` : null))
+      : el('p', { class: 'suave', text: 'Nenhum dado ainda. No iPhone, execute o Atalho "Dados do relógio" e toque no botão abaixo.' }),
+      periodo ? el('p', { class: 'suave r-legenda', text: 'Passos: média por dia. Sono: média por noite. Batimentos: o menor e o maior do período.' }) : null);
   }
   desenhar();
-  const cartao = el('section', { class: 'cartao relogio' }, el('div', { class: 'titulo-linha' }, el('h2', { text: noInicio ? 'Relógio' : 'Último dia' }), quando), area,
-    colarRelogio(() => { desenhar(); cartao.dispatchEvent(new Event('mudou')); }),
+  const titulo = noInicio ? 'Relógio' : periodo ? `${dataBr(j.ini)} a ${dataBr(j.fim)}` : escolhido ? dataBr(escolhido) : 'Último dia';
+  const cartao = el('section', { class: 'cartao relogio' }, el('div', { class: 'titulo-linha' }, el('h2', { text: titulo }), quando), area,
+    escolhido || periodo ? null : colarRelogio(() => { desenhar(); cartao.dispatchEvent(new Event('mudou')); }),
     noInicio ? el('p', { class: 'sem-margem' }, el('a', { href: '#/relogio' }, 'Ver os dias')) : null);
   return cartao;
 }
 
-/** 7 colunas, uma por dia. Cada coluna abre o dia; dia sem dado fica sem coluna. */
-function graficoRelogio(titulo, chave, formato, dias) {
-  const NS = 'http://www.w3.org/2000/svg', hoje = hojeIso(), L = 320, base = 104, alto = 78, passo = L / 7;
+/** Busca por uma data ou por um período. Vale para o quadro de cima, os 2 gráficos e a tabela. */
+function buscaRelogio(aoMudar) {
+  const campoData = (id) => el('input', { id, type: 'date', min: DATA_MINIMA_RELOGIO, max: hojeIso() });
+  const cDia = campoData('r-busca'), cDe = campoData('r-de'), cAte = campoData('r-ate');
+  const aviso = el('p', { class: 'suave sem-margem', role: 'status' });
+  const modo = (texto, fazer) => el('button', { type: 'button', class: 'filtro', onclick: fazer }, texto);
+  const umaData = modo('Uma data', () => ir(fimRelogio || hojeIso()));
+  const periodo = modo('Período', () => { const fim = fimRelogio || hojeIso(); if (!iniRelogio) ir(fim, somarDias(fim, -29)); });   // começa com 30 dias
+  const botao = (fazer) => el('button', { type: 'button', class: 'botao pequeno', onclick: fazer });
+  const antes = botao(() => andar(-1)), hoje = botao(() => andar(0)), depois = botao(() => andar(1));
+  hoje.textContent = 'Hoje'; hoje.setAttribute('aria-label', 'Voltar para hoje');
+
+  function ir(fim, ini = '') {
+    fimRelogio = fim >= hojeIso() ? '' : fim;
+    iniRelogio = ini && ini < DATA_MINIMA_RELOGIO ? DATA_MINIMA_RELOGIO : ini;
+    aoMudar();
+  }
+  /** -1 = volta, 1 = avança, 0 = termina hoje. O período anda pelo tamanho dele e nunca passa de hoje. */
+  function andar(lado) {
+    const j = janelaRelogio(), novo = lado ? somarDias(j.fim, lado * j.n) : j.hoje, fim = novo > j.hoje ? j.hoje : novo;
+    ir(fim, j.periodo ? somarDias(fim, 1 - j.n) : '');
+  }
+  // No notebook, a data muda a cada tecla: ano pela metade só avisa, sem mudar a tela nem tirar o cursor do campo.
+  const vale = (v) => diaValido(v) && v >= DATA_MINIMA_RELOGIO && v <= hojeIso(), limites = `entre ${dataBr(DATA_MINIMA_RELOGIO)} e hoje.`;
+  cDia.addEventListener('change', () => {
+    if (cDia.value && !vale(cDia.value)) aviso.textContent = `Escolha um dia ${limites}`;
+    else ir(cDia.value || hojeIso());
+  });
+  for (const c of [cDe, cAte]) c.addEventListener('change', () => {
+    if (!vale(cDe.value) || !vale(cAte.value)) aviso.textContent = `Escolha as duas datas, ${limites}`;
+    else if (cDe.value > cAte.value) aviso.textContent = 'A data "De" está depois da data "Até". Acerte a outra data.';
+    else ir(cAte.value, cDe.value);
+  });
+  const linha = (c, texto) => el('div', { class: 'campo' }, el('label', { for: c.id, text: texto }), c);
+  const blocoDia = linha(cDia, 'Data'), blocoPeriodo = el('div', { class: 'r-periodo' }, linha(cDe, 'De'), linha(cAte, 'Até'));
+  const cartao = el('section', { class: 'cartao r-busca' }, el('div', { class: 'titulo-linha' }, el('h2', { text: 'Buscar' }),
+    el('div', { class: 'filtros', role: 'group', 'aria-label': 'Buscar por' }, umaData, periodo)),
+    blocoDia, blocoPeriodo, el('div', { class: 'acoes topo-0' }, antes, hoje, depois), aviso);
+  const por = (c, valor) => { if (c.value !== valor) c.value = valor; };
+  function atualizar(dias, j) {
+    const primeiro = [...dias.keys()].sort()[0];
+    cartao.hidden = !dias.size;
+    blocoDia.hidden = j.periodo; blocoPeriodo.hidden = !j.periodo;
+    umaData.setAttribute('aria-pressed', String(!j.periodo)); periodo.setAttribute('aria-pressed', String(j.periodo));
+    por(cDia, j.fim); por(cDe, j.ini); por(cAte, j.fim);
+    antes.textContent = j.periodo ? '← Anterior' : '← 7 dias'; antes.setAttribute('aria-label', j.periodo ? 'Período anterior' : '7 dias antes');
+    depois.textContent = j.periodo ? 'Próximo →' : '7 dias →'; depois.setAttribute('aria-label', j.periodo ? 'Próximo período' : '7 dias depois');
+    hoje.disabled = depois.disabled = !fimRelogio;
+    antes.disabled = !primeiro || j.ini <= primeiro;
+    aviso.textContent = `Mostrando de ${dataBr(j.ini)} a ${dataBr(j.fim)}${j.periodo ? ` (${plural(j.n, 'dia', 'dias')})` : ''}.` +
+      (primeiro && j.fim < primeiro ? ` O primeiro dia com dados é ${dataBr(primeiro)}.` : '');
+  }
+  return { cartao, atualizar };
+}
+
+/** Uma coluna por dia até 31 dias. Período maior vira média por semana (segunda a domingo), mês ou ano, para caber na tela. */
+function colunasRelogio(lista, ehSono) {
+  const por = lista.length <= 31 ? 'dia' : lista.length <= 190 ? 'semana' : lista.length <= 1100 ? 'mês' : 'ano', grupos = new Map();
+  for (const x of lista) {
+    const chave = por === 'dia' ? x.data : por === 'semana' ? segundaDaSemana(x.data) : x.data.slice(0, por === 'mês' ? 7 : 4);
+    if (!grupos.has(chave)) grupos.set(chave, []);
+    grupos.get(chave).push(x);
+  }
+  return { por, colunas: [...grupos.values()].map(g => {
+    const comDado = g.filter(x => x.v != null), m = mediaRelogio(g, ehSono);   // grupo que só tem hoje: vale o parcial de hoje
+    return { ini: g[0].data, fim: g.at(-1).data, v: por === 'dia' ? g[0].v : m.valor ?? comDado[0]?.v ?? null, n: m.n || comDado.length };
+  }) };
+}
+
+/** Até 7 dias: cada coluna mostra o valor e abre o dia. Mais que isso: só o maior valor escrito; tocar na coluna mostra o dela. */
+function graficoRelogio(titulo, chave, formato, dias, j) {
+  const NS = 'http://www.w3.org/2000/svg', L = 320, base = 104, alto = 78, ehSono = chave === 'sono_min', poucos = j.n <= 7, A = poucos ? 140 : 124;
   const svg = (tag, attrs, texto) => {
     const n = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
     if (texto !== undefined) n.textContent = texto;
     return n;
   };
-  const lista = Array.from({ length: 7 }, (_, i) => somarDias(hoje, i - 6)).map(data => ({ data, v: dias.get(data)?.[chave] ?? null }));
-  const maior = Math.max(1, ...lista.map(x => x.v || 0));
-  const desenho = svg('svg', { viewBox: `0 0 ${L} 140`, role: 'group', 'aria-label': `${titulo}, últimos 7 dias`, class: 'r-grafico' });
+  const lista = diasDaJanela(j).map(data => ({ data, v: dias.get(data)?.[chave] ?? null }));
+  const { por, colunas } = colunasRelogio(lista, ehSono), passo = L / colunas.length, meia = Math.min(12, passo * 0.36);
+  const maior = Math.max(1, ...colunas.map(c => c.v || 0)), pico = colunas.findIndex(c => c.v === maior), pular = Math.ceil(colunas.length / 6);
+  const desenho = svg('svg', { viewBox: `0 0 ${L} ${A}`, role: 'group', 'aria-label': `${titulo}, de ${dataBr(j.ini)} a ${dataBr(j.fim)}`, class: 'r-grafico' });
+  const detalhe = poucos || !lista.some(x => x.v != null) ? null : el('p', { class: 'suave r-detalhe', role: 'status', text: 'Toque numa coluna para ver o valor.' });
   desenho.append(svg('line', { x1: 0, x2: L, y1: base, y2: base, class: 'r-base' }));
-  lista.forEach(({ data, v }, i) => {
-    const meio = passo * i + passo / 2, dt = new Date(data + 'T12:00:00');
-    const nome = `${dt.toLocaleDateString('pt-BR', { weekday: 'long' })}, ${diaMes(data)}: ${v == null ? 'sem dado' : formato(v)}`;
-    const link = svg('a', { href: `#/relogio/${data}`, 'aria-label': nome });
-    link.append(svg('title', {}, nome), svg('rect', { x: passo * i, y: 0, width: passo, height: 140, class: 'r-alvo' }));
+  colunas.forEach(({ ini, fim, v, n }, i) => {
+    const meio = passo * i + passo / 2, dt = new Date(ini + 'T12:00:00'), semana = (t) => dt.toLocaleDateString('pt-BR', { weekday: t });
+    const nome = (por === 'dia' ? `${semana('long')}, ${poucos ? diaMes(ini) : dataBr(ini)}: ` : `${dataBr(ini)} a ${dataBr(fim)}: `) +
+      (v == null ? 'sem dado' : por === 'dia' ? formato(v) : `média de ${formato(v)}, ${ehSono ? plural(n, 'noite', 'noites') : plural(n, 'dia', 'dias')} com dado`);
+    const coluna = poucos ? svg('a', { href: `#/relogio/${ini}`, 'aria-label': nome }) : svg('g', { role: 'img', 'aria-label': nome, class: 'r-toque' });
+    coluna.append(svg('title', {}, nome), svg('rect', { x: passo * i, y: 0, width: passo, height: A, class: 'r-alvo' }));
     if (v != null) {
-      const h = v ? Math.max(3, alto * v / maior) : 0, y = base - h, r = Math.min(4, h), e = meio - 12, d = meio + 12;
-      if (h) link.append(svg('path', { d: `M${e} ${base}V${y + r}Q${e} ${y} ${e + r} ${y}H${d - r}Q${d} ${y} ${d} ${y + r}V${base}Z`, class: 'r-coluna' }));
-      link.append(svg('text', { x: meio, y: y - 5, class: 'r-valor' }, formato(v)));
+      const h = v ? Math.max(3, alto * v / maior) : 0, y = base - h, r = Math.min(4, h, meia), e = meio - meia, d = meio + meia;
+      if (h) coluna.append(svg('path', { d: `M${e} ${base}V${y + r}Q${e} ${y} ${e + r} ${y}H${d - r}Q${d} ${y} ${d} ${y + r}V${base}Z`, class: 'r-coluna' }));
+      if (poucos || i === pico) coluna.append(svg('text', { x: Math.min(L - 20, Math.max(20, meio)), y: y - 5, class: 'r-valor' }, formato(v)));
     }
-    link.append(svg('text', { x: meio, y: base + 15, class: data === hoje ? 'r-dia hoje' : 'r-dia' }, data === hoje ? 'hoje' : dt.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')),
-      svg('text', { x: meio, y: base + 29, class: 'r-dia' }, diaMes(data)));
-    desenho.append(link);
+    if (poucos) coluna.append(svg('text', { x: meio, y: base + 15, class: ini === j.fim && !j.periodo ? 'r-dia hoje' : 'r-dia' }, ini === j.hoje ? 'hoje' : semana('short').replace('.', '')),
+      svg('text', { x: meio, y: base + 29, class: 'r-dia' }, diaMes(ini)));
+    else {
+      if (i % pular === Math.floor(pular / 2)) coluna.append(svg('text', { x: meio, y: base + 15, class: 'r-dia' },
+        por === 'mês' ? `${MES_CURTO[+ini.slice(5, 7) - 1]}/${ini.slice(2, 4)}` : por === 'ano' ? ini.slice(0, 4) : diaMes(ini)));
+      coluna.addEventListener('click', () => {
+        desenho.querySelector('.r-escolhida')?.classList.remove('r-escolhida');
+        coluna.classList.add('r-escolhida');
+        if (detalhe) detalhe.textContent = nome[0].toUpperCase() + nome.slice(1) + '.';
+      });
+    }
+    desenho.append(coluna);
   });
-  const ehSono = chave === 'sono_min';   // os passos de hoje ainda não acabaram; a noite de hoje, sim
-  const fechados = lista.slice(0, ehSono ? 7 : 6).filter(x => x.v != null);
-  const media = fechados.length ? Math.round(fechados.reduce((s, x) => s + x.v, 0) / fechados.length) : null;
-  return el('section', { class: 'cartao' }, el('h2', { text: titulo }), desenho,
-    el('p', { class: 'suave sem-margem', text: media == null ? 'Ainda sem dados para a média.' : ehSono ? `Média de ${plural(fechados.length, 'noite', 'noites')} com dado: ${formato(media)}.`
-      : `Média de ${plural(fechados.length, 'dia', 'dias')} com dado, sem contar hoje: ${formato(media)}.` }));
+  const m = mediaRelogio(lista, ehSono), comDado = lista.filter(x => x.v != null), comHoje = j.fim === j.hoje;
+  const topo = poucos ? null : comDado.reduce((a, x) => (!a || x.v > a.v ? x : a), null);
+  const frase = m.n ? `Média de ${ehSono ? plural(m.n, 'noite', 'noites') : plural(m.n, 'dia', 'dias')} com dado${comHoje && !ehSono ? ', sem contar hoje' : ''}: ${formato(m.valor)}.` + (topo ? ` Maior: ${formato(topo.v)}, em ${dataBr(topo.data)}.` : '')
+    : comDado.length ? 'Ainda sem dados para a média.' : j.n === 1 ? 'Sem dados neste dia.' : `Sem dados nestes ${j.n} dias.`;
+  return el('section', { class: 'cartao' }, el('div', { class: 'titulo-linha' }, el('h2', { text: titulo }), por === 'dia' ? null : el('span', { class: 'suave', text: `média por ${por}` })),
+    desenho, detalhe, el('p', { class: 'suave sem-margem', text: frase }));
 }
 
-function tabelaRelogio(dias) {
-  const todos = [...dias.values()].sort((x, y) => (x.data < y.data ? 1 : -1)), corpo = el('tbody');
-  const linhas = (lista) => lista.map(d => el('tr', {}, el('th', { scope: 'row' }, el('a', { href: `#/relogio/${d.data}` }, dataBr(d.data))),
-    el('td', { text: d.passos != null ? milhar(d.passos) : '' }), el('td', { text: d.sono_min != null ? horasTexto(d.sono_min) : '' }),
-    el('td', { text: d.bat_menor != null || d.bat_maior != null ? `${d.bat_menor ?? '?'} a ${d.bat_maior ?? '?'}` : '' })));
-  corpo.append(...linhas(todos.slice(0, DIAS_TABELA_RELOGIO)));
+/** Os mesmos dias dos gráficos, do mais novo para o mais velho. Dia sem dado também aparece, para dar para preencher. */
+const LINHAS_RELOGIO = 31;
+function tabelaRelogio(dias, j) {
+  const linha = (data) => {
+    const d = dias.get(data);
+    return el('tr', {}, el('th', { scope: 'row' }, el('a', { href: `#/relogio/${data}` }, dataBr(data))),
+      d ? [el('td', { text: d.passos != null ? milhar(d.passos) : '' }), el('td', { text: d.sono_min != null ? horasTexto(d.sono_min) : '' }),
+        el('td', { text: d.bat_menor != null || d.bat_maior != null ? `${d.bat_menor ?? '?'} a ${d.bat_maior ?? '?'}` : '' })]
+        : el('td', { colspan: 3, class: 'suave', text: 'sem dados' }));
+  };
+  const todos = diasDaJanela(j).reverse(), corpo = el('tbody', {}, todos.slice(0, LINHAS_RELOGIO).map(linha));
+  const mais = todos.length <= LINHAS_RELOGIO ? null : el('button', { type: 'button', class: 'botao r-mais', onclick: () => {
+    corpo.append(...todos.slice(LINHAS_RELOGIO).map(linha)); mais.remove();
+    corpo.rows[LINHAS_RELOGIO].querySelector('a').focus({ preventScroll: true });
+  } }, `Mostrar os ${milhar(todos.length)} dias`);
   return el('section', { class: 'cartao' }, el('h2', { text: 'Dia a dia' }),
-    todos.length ? el('table', { class: 'r-tabela' }, el('thead', {}, el('tr', {}, ['Dia', 'Passos', 'Sono', 'Batimentos'].map(t => el('th', { scope: 'col', text: t })))), corpo)
-      : el('p', { class: 'suave sem-margem', text: 'Nenhum dia registrado.' }),
-    todos.length > DIAS_TABELA_RELOGIO ? el('button', { type: 'button', class: 'botao', onclick: (ev) => { corpo.replaceChildren(...linhas(todos)); ev.target.remove(); } }, `Mostrar todos (${todos.length})`) : null,
-    todos.length ? el('p', { class: 'suave sem-margem', text: 'Toque num dia para corrigir ou apagar.' }) : null);
+    el('table', { class: 'r-tabela' }, el('thead', {}, el('tr', {}, ['Dia', 'Passos', 'Sono', 'Batimentos'].map(t => el('th', { scope: 'col', text: t })))), corpo),
+    mais, el('p', { class: 'suave sem-margem', text: 'Toque num dia para corrigir, preencher ou apagar.' }));
 }
 
 function telaRelogio() {
-  const area = el('div'), topoCartao = cartaoRelogio(false);
-  const desenhar = () => {
-    const dias = relogioPorDia();
-    trocarFilhos(area, dias.size ? [graficoRelogio('Passos', 'passos', milhar, dias), graficoRelogio('Sono', 'sono_min', horasTexto, dias)] : null, tabelaRelogio(dias));
-  };
-  topoCartao.addEventListener('mudou', desenhar);
-  desenhar();
-  mostrar(voltar('#/', '← Início'), el('h1', { text: 'Relógio' }), topoCartao, area,
-    // Depois de importar, a tela inteira é refeita: o quadro de cima também muda.
-    cartaoImportarRelogio(() => { const novo = cartaoRelogio(false); novo.addEventListener('mudou', desenhar); app.querySelector('.relogio')?.replaceWith(novo); desenhar(); }),
+  const quadro = el('div'), area = el('div'), busca = buscaRelogio(refazer);
+  function desenhar() {
+    const dias = relogioPorDia(), j = janelaRelogio();
+    busca.atualizar(dias, j);
+    trocarFilhos(area, dias.size ? [graficoRelogio('Passos', 'passos', milhar, dias, j), graficoRelogio('Sono', 'sono_min', horasTexto, dias, j), tabelaRelogio(dias, j)] : null);
+  }
+  // Buscar ou importar refaz também o quadro de cima. Colar não refaz, para a frase "Salvo" continuar na tela.
+  function refazer() {
+    const cartao = cartaoRelogio(false);
+    cartao.addEventListener('mudou', desenhar);
+    trocarFilhos(quadro, cartao);
+    desenhar();
+  }
+  refazer();
+  mostrar(el('h1', { text: 'Relógio' }), quadro, busca.cartao, area, cartaoImportarRelogio(refazer),
     el('section', { class: 'cartao' }, el('h2', { text: 'Como o app conta' }), el('ul', { class: 'r-regras' },
-      el('li', { text: 'Passos: pelo arquivo, só os do iPhone. Pelo Atalho, vale a soma que ele copiar.' }),
+      el('li', { text: 'Passos: os do relógio. Se o iPhone contou mais no dia (relógio sem bateria ou fora do pulso), valem os dele. Nunca somados.' }),
+      el('li', { text: 'Pelo Atalho, vale o número que ele copiar.' }),
       el('li', { text: 'Sono: só o da noite, que começa entre 18h e 6h, no dia em que você acordou.' }),
-      el('li', { text: 'Batimentos: o menor e o maior do dia.' })),
+      el('li', { text: 'Batimentos: o menor e o maior do dia.' }),
+      el('li', { text: 'Médias: só dos dias com dado, sem os passos de hoje, porque o dia não acabou.' })),
       el('p', { class: 'suave sem-margem', text: 'São medidas do relógio e do celular, para ver a tendência. Não servem para diagnóstico.' })));
 }
 
@@ -3594,12 +3722,13 @@ async function rotear() {
   topo.hidden = false; rodape.hidden = false;
   const partes = (location.hash.replace(/^#/, '') || '/').split('/').filter(Boolean);
   const [a, b, c, d, e] = partes;
+  if (a !== 'relogio') fimRelogio = iniRelogio = '';   // ao voltar para a aba Relógio, ela abre em hoje
   // Sair de um exame em montagem descarta as páginas escaneadas.
   if (a !== 'exame-novo' && a !== 'exame-editar' && estado.rascunho?.paginas.length) {
     if (!confirm('Sair sem salvar? As páginas escaneadas serão descartadas.')) { history.back(); return; }
   }
   if (a !== 'exame-novo' && a !== 'exame-editar') limparRascunho();
-  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', treino: 'academia', relogio: 'inicio', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
+  marcarRodape({ relatorio: 'relatorio', exames: 'exames', exame: 'exames', 'exame-novo': 'exames', 'exame-editar': 'exames', medidas: 'academia', academia: 'academia', treino: 'academia', relogio: 'relogio', remedios: 'remedios', remedio: 'remedios' }[a] || (a ? '' : 'inicio'));
   try {
     if (a === 'exames') return telaExames();
     if (a === 'exame' && b) return await telaExame(b);

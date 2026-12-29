@@ -73,7 +73,7 @@ h2 { font-size: 1.15rem; margin-top: 24px; }
 /* Barra de telas no rodapé (como um app) */
 .abas-rodape {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   background: var(--superficie); border-top: 1px solid var(--borda);
   padding-bottom: env(safe-area-inset-bottom);
 }
@@ -82,6 +82,8 @@ h2 { font-size: 1.15rem; margin-top: 24px; }
   min-height: 56px; font-size: 0.75rem; color: var(--texto-suave); text-decoration: none;
 }
 .abas-rodape a span { font-size: 1.25rem; line-height: 1.1; }
+.abas-rodape svg { display: block; }
+@media (max-width: 360px) { .abas-rodape a { font-size: 0.68rem; } }
 .abas-rodape a.ativa { color: var(--destaque); font-weight: 600; }
 
 /* Botões */
@@ -434,6 +436,7 @@ html, body { overflow-x: hidden; }
 .r-caixa textarea { width: 100%; font: inherit; }
 .relogio .resumo { grid-template-columns: auto auto auto; }
 .relogio .resumo b { font-size: 1.1rem; white-space: nowrap; }
+.relogio .titulo-linha span { white-space: nowrap; }
 @media (max-width: 360px) { .relogio .resumo div { padding: 8px; } .relogio .resumo b { font-size: 1rem; } }
 .r-grafico { display: block; width: 100%; height: auto; margin: 4px 0 8px; }
 .r-grafico text { text-anchor: middle; font-size: 10px; fill: var(--texto-suave); font-variant-numeric: tabular-nums; }
@@ -442,7 +445,8 @@ html, body { overflow-x: hidden; }
 .r-base { stroke: var(--borda); stroke-width: 1; }
 .r-coluna { fill: var(--destaque); }
 .r-alvo { fill: transparent; }
-.r-grafico a:hover .r-alvo { fill: var(--destaque-suave); }
+.r-toque { cursor: pointer; }
+.r-grafico a:hover .r-alvo, .r-toque:hover .r-alvo, .r-escolhida .r-alvo { fill: var(--destaque-suave); }
 .r-grafico a:focus-visible { outline: none; }
 .r-grafico a:focus-visible .r-alvo { fill: var(--destaque-suave); stroke: var(--destaque); stroke-width: 2; }
 .r-tabela { margin: 0 0 10px; font-variant-numeric: tabular-nums; }
@@ -451,3 +455,14 @@ html, body { overflow-x: hidden; }
 @media (max-width: 360px) { .r-tabela { font-size: 0.82rem; } .r-tabela th, .r-tabela td { padding: 11px 2px; } }
 .r-tabela thead th { font-weight: 600; color: var(--texto-suave); }
 .r-regras { margin: 0 0 10px; padding-left: 20px; }
+.r-legenda { margin: 8px 0 0; font-size: 0.85rem; }
+.r-detalhe { margin: 0 0 4px; }
+.r-mais { width: 100%; margin: 0 0 10px; }
+.r-busca .titulo-linha { align-items: center; margin-bottom: 10px; }
+.r-busca h2 { margin-bottom: 0; }
+.r-busca .filtro { min-height: 40px; }
+.r-busca .campo { flex-direction: row; align-items: center; gap: 10px; margin-bottom: 10px; }
+.r-busca .campo label { flex: 0 0 2.6rem; }
+.r-busca .campo input { flex: 1; min-width: 0; }
+.r-busca .acoes { margin-bottom: 10px; }
+.r-busca .acoes .botao { flex: 1; min-height: 44px; padding: 6px 8px; white-space: nowrap; }
