@@ -438,6 +438,13 @@ html, body { overflow-x: hidden; }
 .relogio .resumo b { font-size: 1.1rem; white-space: nowrap; }
 .relogio .titulo-linha span { white-space: nowrap; }
 @media (max-width: 360px) { .relogio .resumo div { padding: 8px; } .relogio .resumo b { font-size: 1rem; } }
+/* Versão 14: no Início, cada quadro é um link para a parte dele na aba Relógio. */
+.relogio .resumo a { background: var(--destaque-suave); border-radius: 10px; padding: 8px 10px; color: var(--texto); text-decoration: none; }
+.relogio .resumo a:hover, .relogio .resumo a:active { box-shadow: inset 0 0 0 1px var(--destaque); }
+.relogio .resumo a small::after { content: ' ›'; content: ' ›' / ''; }
+@media (max-width: 360px) { .relogio .resumo a { padding: 8px; } }
+/* Onde a tela para: logo abaixo da área da câmera do iPhone, sem esconder o título. */
+#relogio-passos, #relogio-sono, #relogio-batimentos { scroll-margin-top: calc(12px + env(safe-area-inset-top)); }
 .r-grafico { display: block; width: 100%; height: auto; margin: 4px 0 8px; }
 .r-grafico text { text-anchor: middle; font-size: 10px; fill: var(--texto-suave); font-variant-numeric: tabular-nums; }
 .r-grafico .r-valor { font-size: 11px; font-weight: 600; fill: var(--texto); }

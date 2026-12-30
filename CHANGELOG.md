@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## Versão 14 (30/12/2026) · Atalhos do Início para a aba Relógio
+
+- **Início:** tocar em **Passos**, **Sono** ou **Batimentos** abre a aba Relógio já na parte tocada. "Ver os dias" continua abrindo a aba no começo.
+- **Gráfico de Batimentos** na aba Relógio, abaixo do Sono: uma barra por dia, do menor ao maior batimento. Na busca por período acima de 31 dias, a barra mostra o menor e o maior da semana, do mês ou do ano.
+- Sem script novo no banco. O backup não mudou.
+
 ## Versão 13 (29/12/2026) · Halter e importação protegida
 
 - **Academia** com um halter no rodapé, no lugar da balança.
