@@ -29,7 +29,7 @@ if (window.top !== window.self) {
 // Configuração (valores PÚBLICOS por definição; a chave secreta nunca
 // entra no código). Projeto saude-em-dia (conta própria do Supabase).
 // ---------------------------------------------------------------------
-const VERSAO = '14';  // Passos, Sono e Batimentos do Início abrem a parte deles na aba Relógio; gráfico de Batimentos (30/12/2026)
+const VERSAO = '15';  // Calorias do relógio, com os 4 quadros numa linha só (31/12/2026)
 const SUPABASE_URL = 'https://esgkrfkbfxpmegoclwvp.supabase.co';
 const SUPABASE_CHAVE_PUBLICA = 'sb_publishable_RgsTBp4UkeZBQz0h40mDaA_g8z1pRgl';
 const PASTA_LAUDOS = 'laudos';
@@ -107,6 +107,7 @@ function erroAmigavel(e) {
   const m = String(e?.message || e || '');
   if (!navigator.onLine || /fetch|network|Failed to fetch|Load failed/i.test(m)) return 'Sem conexão com a internet. Tente de novo quando estiver online.';
   if (/Could not find the table/i.test(m)) return 'Falta criar a tabela no Supabase: rode o script novo do roteiro de publicação.';
+  if (/Could not find the '\w+' column/i.test(m)) return 'Falta uma coluna no Supabase: rode o script novo do roteiro de publicação.';
   if (/JWT|token|session/i.test(m)) return 'Sua sessão venceu. Saia e entre de novo.';
   if (/payload too large|exceeded|too large/i.test(m)) return 'Arquivo grande demais (limite de 20 MB).';
   if (/mime|content type/i.test(m)) return 'Tipo de arquivo não aceito. Use PDF, JPG, PNG ou WEBP.';
@@ -1368,7 +1369,7 @@ function telaTreino(dia) {
 }
 
 // ---------------------------------------------------------------------
-// Relógio: passos, sono e batimentos por dia (versão 11, 28/12/2026)
+// Relógio: passos, sono, batimentos e calorias por dia (versão 11, 28/12/2026)
 // Versão 12: aba própria, busca por data ou período e passos do relógio em vez dos do iPhone.
 // O navegador não lê o app Saúde do iPhone. Os dados entram de 2 jeitos:
 //   colar    = o Atalho "Dados do relógio" copia o resumo do dia como
@@ -1377,12 +1378,13 @@ function telaTreino(dia) {
 //              aparelho, aos pedaços; só o resumo de cada dia vai ao banco.
 // Uma linha por dia. O que foi corrigido à mão não é trocado pela importação.
 // Versão 13: o arquivo pode vir incompleto; ele completa o dia, mas não apaga nem diminui o que está no app.
+// Versão 15: calorias ativas (kcal), só as estimadas pelo relógio.
 // ---------------------------------------------------------------------
-const LIMITES_RELOGIO = { passos: [0, 200000], sono_min: [1, 1440], bat_menor: [20, 250], bat_maior: [20, 250] };
+const LIMITES_RELOGIO = { passos: [0, 200000], sono_min: [1, 1440], bat_menor: [20, 250], bat_maior: [20, 250], calorias: [0, 20000] };
 const VALORES_RELOGIO = Object.keys(LIMITES_RELOGIO);
 const ORIGENS_RELOGIO = ['atalho', 'arquivo', 'manual'];
 const DATA_MINIMA_RELOGIO = '2015-01-01';
-const PARTES_RELOGIO = ['passos', 'sono', 'batimentos'];   // #/relogio/sono abre a aba já no gráfico de Sono
+const PARTES_RELOGIO = ['passos', 'sono', 'batimentos', 'calorias'];   // #/relogio/sono abre a aba já no gráfico de Sono
 // Busca da aba Relógio. As duas voltam a vazio ao sair da aba.
 let fimRelogio = '';   // a data escolhida, ou o último dia do período; vazio = hoje
 let iniRelogio = '';   // primeiro dia do período; vazio = busca por uma data só
@@ -1408,7 +1410,7 @@ function relogioPorDia(lista = estado.dados?.relogio || []) {
 
 /** Números inteiros, dentro do possível, e o menor batimento não pode passar do maior. Devolve o erro em texto ou null. */
 function erroRelogio(d) {
-  const nomes = { passos: 'Passos', sono_min: 'Sono', bat_menor: 'Batimento menor', bat_maior: 'Batimento maior' };
+  const nomes = { passos: 'Passos', sono_min: 'Sono', bat_menor: 'Batimento menor', bat_maior: 'Batimento maior', calorias: 'Calorias' };
   for (const k of VALORES_RELOGIO) {
     const v = d[k], [min, max] = LIMITES_RELOGIO[k];
     if (v != null && (!Number.isInteger(v) || v < min || v > max)) return `${nomes[k]}: valor fora do possível.`;
@@ -1420,10 +1422,13 @@ function erroRelogio(d) {
 function resumoDia(d) {
   const bat = d.bat_menor != null && d.bat_maior != null ? `batimentos de ${d.bat_menor} a ${d.bat_maior}`
     : d.bat_menor != null ? `batimento menor ${d.bat_menor}` : d.bat_maior != null ? `batimento maior ${d.bat_maior}` : null;
-  return [d.passos != null ? `${milhar(d.passos)} passos` : null, d.sono_min != null ? `sono de ${horasTexto(d.sono_min)}` : null, bat].filter(Boolean).join(', ');
+  return [d.passos != null ? `${milhar(d.passos)} passos` : null, d.sono_min != null ? `sono de ${horasTexto(d.sono_min)}` : null, bat,
+    d.calorias != null ? `${milhar(d.calorias)} kcal` : null].filter(Boolean).join(', ');
 }
 
 // ----- Texto do Atalho ------------------------------------------------
+
+const semAcento = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 
 /** "1.234" = 1234; "118 bpm" = 118; vazio = null; texto sem número = NaN. */
 function inteiroRelogio(texto) {
@@ -1448,23 +1453,43 @@ function lerSono(texto) {
   return Math.round(un === 'h' ? n * 60 : un === 'm' ? n : n / 60) || null;
 }
 
-/** Lê o texto do Atalho. Devolve { data, valores, lido_em } ou { erro }.
+/** Calorias do texto do Atalho: um número só, ou a lista do dia, uma por linha, com a lista das fontes logo abaixo:
+ *    calorias: 1 kcal            fontes NomeDoRelógio: NomeDoiPhone
+ *    2 kcal                      NomeDoRelógio
+ *  A soma fica com o app, só das que vieram da fonte escrita no título. Assim o Atalho não precisa de repetição.
+ *  Lista que não fecha com a das fontes não vale: as calorias ficam como estavam, e a tela avisa. */
+function somarCalorias(valores, fontes, relogio) {
+  if (!fontes && valores.length <= 1) return { total: inteiroRelogio(valores[0]) };
+  const numeros = valores.map(v => Number(/^\d+(?:[.,]\d+)?/.exec(v)?.[0].replace(',', '.') ?? NaN));
+  if (fontes?.length !== valores.length || numeros.some(Number.isNaN)) return { total: null, nota: ' As calorias vieram incompletas e não foram salvas.' };
+  const doRelogio = numeros.filter((_, i) => semAcento(fontes[i]) === relogio);
+  return { total: doRelogio.length ? Math.round(doRelogio.reduce((s, v) => s + v, 0)) : null };
+}
+
+/** Lê o texto do Atalho. Devolve { data, valores, lido_em, nota } ou { erro }.
     Se o texto trouxer "passos do relógio" e "passos do iPhone", vale o maior: são os mesmos passos, contados 2 vezes. */
 function lerTextoRelogio(texto) {
-  const campos = {}, porFonte = [];
-  for (const linha of String(texto || '').slice(0, 5000).split(/\r?\n/)) {
+  const campos = {}, porFonte = [], calorias = [];
+  let fontes = null, relogio = '', lista = null;   // lista = a que está aberta: as linhas sem título são dela
+  for (const linha of String(texto || '').slice(0, 60000).split(/\r?\n/)) {
     const m = /^\s*([^:]{3,40}):(.*)$/.exec(linha);
-    if (!m) continue;
-    const nome = m[1].normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase(), valor = m[2].trim();
+    if (!m) { if (lista && linha.trim()) lista.push(linha.trim()); continue; }
+    const nome = semAcento(m[1]), valor = m[2].trim(), fonte = /^fontes? (?:das calorias )?(.+)$/.exec(nome);
+    lista = null;
     if (nome === 'data') campos.data = valor;
     else if (nome === 'passos') campos.passos = inteiroRelogio(valor);
     else if (/^passos (?:[dn]o )?(?:relogio|iphone)$/.test(nome)) porFonte.push(inteiroRelogio(valor));
     else if (/^batimento (menor|minimo)$/.test(nome)) campos.bat_menor = inteiroRelogio(valor);
     else if (/^batimento (maior|maximo)$/.test(nome)) campos.bat_maior = inteiroRelogio(valor);
     else if (nome === 'sono') campos.sono_min = lerSono(valor);
+    else if (/^calorias( ativas)?$/.test(nome)) lista = calorias;
+    else if (fonte) { relogio = fonte[1]; lista = fontes = []; }
+    if (lista && valor) lista.push(valor);
   }
   const contados = porFonte.filter(v => v !== null);
   if (contados.length) campos.passos = Math.max(...contados);
+  const { total, nota = '' } = somarCalorias(calorias, fontes, relogio);
+  campos.calorias = total;
   const t = (campos.data || '').toLowerCase();
   const n = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t), e = n ? null : /(\d{1,2}) de ([a-zç]{3})[a-zç.]* de (\d{4})/.exec(t);
   if (!n && !e) return { erro: 'Este texto não é do Atalho "Dados do relógio".' };
@@ -1476,7 +1501,7 @@ function lerTextoRelogio(texto) {
   const h = /(\d{1,2}):(\d{2})/.exec(t);
   const quando = h ? new Date(`${data}T${doisDigitos(h[1])}:${h[2]}:00`) : data === hojeIso() ? new Date() : new Date(`${data}T23:59:00`);
   if (Number.isNaN(quando.getTime())) return { erro: 'A hora do texto não é válida.' };
-  return { data, valores, lido_em: quando.toISOString() };
+  return { data, valores, lido_em: quando.toISOString(), nota };
 }
 
 /** Grava um dia colado. Valor que não veio no texto continua como estava. Devolve a frase para a tela. */
@@ -1504,7 +1529,7 @@ async function gravarDiaColado({ data, valores, lido_em }) {
 /** Botão "Colar dados do relógio". Se o aparelho não deixar ler a área de transferência, abre um campo de texto. */
 function colarRelogio(aoMudar) {
   const aviso = el('p', { class: 'suave sem-margem r-aviso', role: 'status' });
-  const campo = el('textarea', { id: 'r-texto', rows: 5, maxlength: 5000, placeholder: 'data: …\npassos: …\nbatimento menor: …\nbatimento maior: …' });
+  const campo = el('textarea', { id: 'r-texto', rows: 5, maxlength: 60000, placeholder: 'data: …\npassos: …\nbatimento menor: …\nbatimento maior: …\nsono: …\ncalorias: …' });
   const caixa = el('div', { class: 'r-caixa', hidden: true },
     el('div', { class: 'campo' }, el('label', { for: 'r-texto', text: 'Cole aqui o texto do Atalho' }), campo),
     el('button', { type: 'button', class: 'botao', onclick: () => salvar(campo.value) }, 'Salvar dados'));
@@ -1527,7 +1552,7 @@ function colarRelogio(aoMudar) {
       const frase = await comLimite(gravarDiaColado(lido), 20000);
       await recarregar();
       campo.value = ''; caixa.hidden = true;
-      dizer(frase);
+      dizer(frase + lido.nota);
       aoMudar();
     } catch (e) { dizer(erroAmigavel(e), true); }
     botao.disabled = false;
@@ -1581,12 +1606,14 @@ async function abrirExportacaoSaude(arquivo) {
 async function lerExportacaoSaude(arquivo, desde, avisar) {
   const { fluxo, total } = await abrirExportacaoSaude(arquivo);
   const leitor = fluxo.pipeThrough(new TextDecoderStream()).getReader();
-  const registro = /<Record type="HK(?:QuantityTypeIdentifier(StepCount|HeartRate)|CategoryTypeIdentifier(SleepAnalysis))"[^>]*>/g;
+  const registro = /<Record type="HK(?:QuantityTypeIdentifier(StepCount|HeartRate|ActiveEnergyBurned)|CategoryTypeIdentifier(SleepAnalysis))"[^>]*>/g;
   const atributo = (s, nome) => { const i = s.indexOf(` ${nome}="`); if (i < 0) return ''; const j = i + nome.length + 3; return s.slice(j, s.indexOf('"', j)); };
   // As horas do arquivo já são as do lugar onde ele estava: a conta usa o relógio de parede, sem fuso.
   const minutos = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10), +s.slice(11, 13), +s.slice(14, 16), +s.slice(17, 19)) / 60000;
   const corte = somarDias(desde, -1);   // a noite começa na véspera
-  const passos = new Map(), batimentos = new Map(), sonos = [];
+  const passos = new Map(), calorias = new Map(), batimentos = new Map(), sonos = [];
+  const fonteDe = (linha) => (/(?:name|model):iPhone/.test(atributo(linha, 'device')) ? 'iPhone' : atributo(linha, 'sourceName') || 'outra');
+  const somar = (mapa, dia, fonte, v) => { if (!mapa.has(dia)) mapa.set(dia, new Map()); mapa.get(dia).set(fonte, (mapa.get(dia).get(fonte) || 0) + v); };
   let resto = '', lidos = 0, porcento = -1, exportado = '', final = '';
 
   for (;;) {
@@ -1601,10 +1628,12 @@ async function lerExportacaoSaude(arquivo, desde, avisar) {
       const linha = m[0], ini = atributo(linha, 'startDate'), dia = ini.slice(0, 10);
       if (dia < corte) continue;
       if (m[1] === 'StepCount') {
-        const v = Number(atributo(linha, 'value')), fonte = /(?:name|model):iPhone/.test(atributo(linha, 'device')) ? 'iPhone' : atributo(linha, 'sourceName') || 'outra';
-        if (!Number.isFinite(v)) continue;
-        if (!passos.has(dia)) passos.set(dia, new Map());
-        passos.get(dia).set(fonte, (passos.get(dia).get(fonte) || 0) + v);
+        const v = Number(atributo(linha, 'value'));
+        if (Number.isFinite(v)) somar(passos, dia, fonteDe(linha), v);
+      } else if (m[1] === 'ActiveEnergyBurned') {
+        // Só as do relógio: o iPhone também estima, mas sem os batimentos. O arquivo pode vir em kJ (1 kcal = 4,184 kJ).
+        const v = Number(atributo(linha, 'value')) / (/^kj$/i.test(atributo(linha, 'unit')) ? 4.184 : 1), fonte = fonteDe(linha);
+        if (Number.isFinite(v) && fonte !== 'iPhone') somar(calorias, dia, fonte, v);
       } else if (m[1] === 'HeartRate') {
         const v = Math.round(Number(atributo(linha, 'value'))), b = batimentos.get(dia);
         if (!(v >= LIMITES_RELOGIO.bat_menor[0] && v <= LIMITES_RELOGIO.bat_maior[1])) continue;
@@ -1636,23 +1665,24 @@ async function lerExportacaoSaude(arquivo, desde, avisar) {
 
   // Passos: o relógio e o iPhone contam os mesmos passos, por isso nunca se somam. Vale a fonte que contou mais:
   // quase sempre o relógio; o iPhone, quando o relógio ficou sem bateria ou fora do pulso.
+  // Calorias: com dois relógios no mesmo dia, também vale o que contou mais.
   const dias = [], hoje = hojeIso();
-  for (const data of [...new Set([...passos.keys(), ...batimentos.keys(), ...noites.keys()])].sort()) {
+  for (const data of [...new Set([...passos.keys(), ...batimentos.keys(), ...noites.keys(), ...calorias.keys()])].sort()) {
     if (data < desde || data > hoje || !diaValido(data)) continue;
-    const p = passos.get(data), sono = Math.round(noites.get(data) || 0);
-    const d = { data, passos: p ? Math.round(Math.max(...p.values())) : null, sono_min: sono >= 1 ? sono : null,
-      bat_menor: batimentos.get(data)?.[0] ?? null, bat_maior: batimentos.get(data)?.[1] ?? null };
+    const maiorFonte = (mapa) => (mapa.has(data) ? Math.round(Math.max(...mapa.get(data).values())) : null), sono = Math.round(noites.get(data) || 0);
+    const d = { data, passos: maiorFonte(passos), sono_min: sono >= 1 ? sono : null,
+      bat_menor: batimentos.get(data)?.[0] ?? null, bat_maior: batimentos.get(data)?.[1] ?? null, calorias: maiorFonte(calorias) };
     if (!erroRelogio(d)) dias.push(d);
   }
   return { dias, exportado_em: new Date(exportado.replace(/^(\S+) (\S+) ([+-]\d{2})(\d{2})$/, '$1T$2$3:$4')).toISOString() };
 }
 
-/** Junta o dia do arquivo com o do app. Os passos e a faixa de batimentos de um dia só crescem: número menor
+/** Junta o dia do arquivo com o do app. Os passos, as calorias e a faixa de batimentos de um dia só crescem: número menor
  *  no arquivo quer dizer arquivo incompleto, e vale o do app. O sono do arquivo, quando existe, substitui. */
 function juntarDia(d, ja) {
   const escolher = (k, conta) => d[k] == null ? ja[k] ?? null : ja[k] == null ? d[k] : conta(d[k], ja[k]);
   return { data: d.data, passos: escolher('passos', Math.max), sono_min: d.sono_min ?? ja.sono_min ?? null,
-    bat_menor: escolher('bat_menor', Math.min), bat_maior: escolher('bat_maior', Math.max) };
+    bat_menor: escolher('bat_menor', Math.min), bat_maior: escolher('bat_maior', Math.max), calorias: escolher('calorias', Math.max) };
 }
 
 /** Compara o arquivo com o banco: o que é novo, o que muda e o que fica como está. "guardados" = dias em que o app tem mais que o arquivo. */
@@ -1700,7 +1730,7 @@ function cartaoImportarRelogio(aoMudar) {
   function mostrarPlano(p, dias, exportadoEm) {
     const com = (k) => dias.filter(d => d[k] != null).length, mudam = p.inserir.length + p.atualizar.length;
     dizer(`Arquivo de ${dataBr(new Date(exportadoEm).toLocaleDateString('sv-SE'))}: ${plural(dias.length, 'dia', 'dias')}, de ${dataBr(dias[0].data)} a ${dataBr(dias.at(-1).data)}. ` +
-      `Com passos: ${com('passos')}. Com sono: ${com('sono_min')}. Com batimentos: ${com('bat_maior')}.`);
+      `Com passos: ${com('passos')}. Com sono: ${com('sono_min')}. Com batimentos: ${com('bat_maior')}. Com calorias: ${com('calorias')}.`);
     const partes = [p.inserir.length ? plural(p.inserir.length, 'dia novo', 'dias novos') : null, p.atualizar.length ? `${p.atualizar.length} a atualizar` : null, p.iguais ? `${p.iguais} já no app` : null,
       p.manuais ? `${plural(p.manuais, 'corrigido', 'corrigidos')} à mão (não muda)` : null, p.maisNovos ? `${p.maisNovos} com dado mais novo no app (não muda)` : null].filter(Boolean).join(', ');
     trocarFilhos(resultado, el('p', { class: 'suave', text: partes[0].toUpperCase() + partes.slice(1) + '.' }),
@@ -1743,7 +1773,7 @@ function janelaRelogio() {
 }
 const diasDaJanela = (j) => Array.from({ length: j.n }, (_, i) => somarDias(j.ini, i));
 
-/** Média só dos dias com dado. Os passos de hoje ficam de fora, porque o dia não acabou; a noite de hoje, não. */
+/** Média só dos dias com dado. Os passos e as calorias de hoje ficam de fora, porque o dia não acabou; a noite de hoje, não. */
 function mediaRelogio(lista, ehSono) {
   const contam = lista.filter(x => x.v != null && (ehSono || x.data !== hojeIso()));
   return { n: contam.length, valor: contam.length ? Math.round(contam.reduce((s, x) => s + x.v, 0) / contam.length) : null };
@@ -1756,13 +1786,13 @@ function faixaBatimentos(lista) {
   return { bat_menor: menores.length ? Math.min(...menores) : null, bat_maior: maiores.length ? Math.max(...maiores) : null };
 }
 
-/** 3 quadros e o botão de colar. No Início, cada quadro abre a parte dele na aba. No Início e na aba: o último dia com dado; com busca, a data escolhida ou o resumo do período. */
+/** 4 quadros, numa linha só, e o botão de colar. No Início, cada quadro abre a parte dele na aba. No Início e na aba: o último dia com dado; com busca, a data escolhida ou o resumo do período. */
 function cartaoRelogio(noInicio) {
   const j = janelaRelogio(), periodo = !noInicio && j.periodo, escolhido = noInicio || periodo ? '' : fimRelogio;
   const quando = el('span', { class: 'suave' }), area = el('div');
   function doPeriodo(dias) {
     const lista = diasDaJanela(j).map(data => ({ data, ...dias.get(data) })), media = (k) => mediaRelogio(lista.map(x => ({ data: x.data, v: x[k] })), k === 'sono_min').valor;
-    return { passos: media('passos'), sono_min: media('sono_min'), ...faixaBatimentos(lista) };
+    return { passos: media('passos'), sono_min: media('sono_min'), ...faixaBatimentos(lista), calorias: media('calorias') };
   }
   function desenhar() {
     const dias = relogioPorDia(), d = periodo ? doPeriodo(dias) : escolhido ? dias.get(escolhido) || {} : [...dias.values()].sort((x, y) => (x.data < y.data ? 1 : -1))[0];
@@ -1771,9 +1801,10 @@ function cartaoRelogio(noInicio) {
     const quadro = (nome, valor) => el(noInicio ? 'a' : 'div', noInicio ? { href: `#/relogio/${nome.toLowerCase()}` } : {}, el('small', { text: nome }), el('b', { text: valor ?? 'n/d' }));
     trocarFilhos(area, d ? el('div', { class: 'resumo' }, quadro('Passos', d.passos != null ? milhar(d.passos) : null),
       quadro('Sono', d.sono_min != null ? horasTexto(d.sono_min) : null),
-      quadro('Batimentos', faixaTexto(d)))
+      quadro('Batimentos', faixaTexto(d)),
+      quadro('Calorias', d.calorias != null ? milhar(d.calorias) : null))
       : el('p', { class: 'suave', text: 'Nenhum dado ainda. No iPhone, execute o Atalho "Dados do relógio" e toque no botão abaixo.' }),
-      periodo ? el('p', { class: 'suave r-legenda', text: 'Passos: média por dia. Sono: média por noite. Batimentos: o menor e o maior do período.' }) : null);
+      periodo ? el('p', { class: 'suave r-legenda', text: 'Passos e calorias: média por dia. Sono: média por noite. Batimentos: o menor e o maior do período.' }) : null);
   }
   desenhar();
   const titulo = noInicio ? 'Relógio' : periodo ? `${dataBr(j.ini)} a ${dataBr(j.fim)}` : escolhido ? dataBr(escolhido) : 'Último dia';
@@ -1783,7 +1814,7 @@ function cartaoRelogio(noInicio) {
   return cartao;
 }
 
-/** Busca por uma data ou por um período. Vale para o quadro de cima, os 3 gráficos e a tabela. */
+/** Busca por uma data ou por um período. Vale para o quadro de cima, os 4 gráficos e a tabela. */
 function buscaRelogio(aoMudar) {
   const campoData = (id) => el('input', { id, type: 'date', min: DATA_MINIMA_RELOGIO, max: hojeIso() });
   const cDia = campoData('r-busca'), cDe = campoData('r-de'), cAte = campoData('r-ate');
@@ -1915,7 +1946,8 @@ function graficoRelogio(titulo, chave, formato, dias, j) {
   const frase = ehFaixa && comDado.length ? [extremo('Menor', 'bat_menor', (a, b) => a < b), extremo('Maior', 'bat_maior', (a, b) => a > b)].filter(Boolean).join(' ')
     : m.n && !ehFaixa ? `Média de ${ehSono ? plural(m.n, 'noite', 'noites') : plural(m.n, 'dia', 'dias')} com dado${comHoje && !ehSono ? ', sem contar hoje' : ''}: ${formato(m.valor)}.` + (topo ? ` Maior: ${formato(topo.v)}, em ${dataBr(topo.data)}.` : '')
     : comDado.length ? 'Ainda sem dados para a média.' : j.n === 1 ? 'Sem dados neste dia.' : `Sem dados nestes ${j.n} dias.`;
-  const legenda = ehFaixa ? (por === 'dia' ? 'menor e maior do dia' : `menor e maior por ${por}`) : por === 'dia' ? '' : `média por ${por}`;
+  const legenda = ehFaixa ? (por === 'dia' ? 'menor e maior do dia' : `menor e maior por ${por}`)
+    : [por === 'dia' ? '' : `média por ${por}`, chave === 'calorias' ? 'kcal' : ''].filter(Boolean).join(', ');
   return el('section', { class: 'cartao', id: 'relogio-' + titulo.toLowerCase() }, el('div', { class: 'titulo-linha' }, el('h2', { text: titulo }), legenda ? el('span', { class: 'suave', text: legenda }) : null),
     desenho, detalhe, el('p', { class: 'suave sem-margem', text: frase }));
 }
@@ -1927,8 +1959,8 @@ function tabelaRelogio(dias, j) {
     const d = dias.get(data);
     return el('tr', {}, el('th', { scope: 'row' }, el('a', { href: `#/relogio/${data}` }, dataBr(data))),
       d ? [el('td', { text: d.passos != null ? milhar(d.passos) : '' }), el('td', { text: d.sono_min != null ? horasTexto(d.sono_min) : '' }),
-        el('td', { text: faixaTexto(d) ?? '' })]
-        : el('td', { colspan: 3, class: 'suave', text: 'sem dados' }));
+        el('td', { text: faixaTexto(d) ?? '' }), el('td', { text: d.calorias != null ? milhar(d.calorias) : '' })]
+        : el('td', { colspan: 4, class: 'suave', text: 'sem dados' }));
   };
   const todos = diasDaJanela(j).reverse(), corpo = el('tbody', {}, todos.slice(0, LINHAS_RELOGIO).map(linha));
   const mais = todos.length <= LINHAS_RELOGIO ? null : el('button', { type: 'button', class: 'botao r-mais', onclick: () => {
@@ -1936,18 +1968,18 @@ function tabelaRelogio(dias, j) {
     corpo.rows[LINHAS_RELOGIO].querySelector('a').focus({ preventScroll: true });
   } }, `Mostrar os ${milhar(todos.length)} dias`);
   return el('section', { class: 'cartao' }, el('h2', { text: 'Dia a dia' }),
-    el('table', { class: 'r-tabela' }, el('thead', {}, el('tr', {}, ['Dia', 'Passos', 'Sono', 'Batimentos'].map(t => el('th', { scope: 'col', text: t })))), corpo),
+    el('table', { class: 'r-tabela' }, el('thead', {}, el('tr', {}, ['Dia', 'Passos', 'Sono', 'Batimentos', 'Calorias'].map(t => el('th', { scope: 'col', text: t })))), corpo),
     mais, el('p', { class: 'suave sem-margem', text: 'Toque num dia para corrigir, preencher ou apagar.' }));
 }
 
-/** irPara: 'passos', 'sono' ou 'batimentos', quando a tela é aberta por um dos quadros do Início. */
+/** irPara: 'passos', 'sono', 'batimentos' ou 'calorias', quando a tela é aberta por um dos quadros do Início. */
 function telaRelogio(irPara) {
   const quadro = el('div'), area = el('div'), busca = buscaRelogio(refazer);
   function desenhar() {
     const dias = relogioPorDia(), j = janelaRelogio();
     busca.atualizar(dias, j);
     trocarFilhos(area, dias.size ? [graficoRelogio('Passos', 'passos', milhar, dias, j), graficoRelogio('Sono', 'sono_min', horasTexto, dias, j),
-      graficoRelogio('Batimentos', 'batimentos', String, dias, j), tabelaRelogio(dias, j)] : null);
+      graficoRelogio('Batimentos', 'batimentos', String, dias, j), graficoRelogio('Calorias', 'calorias', milhar, dias, j), tabelaRelogio(dias, j)] : null);
   }
   // Buscar ou importar refaz também o quadro de cima. Colar não refaz, para a frase "Salvo" continuar na tela.
   function refazer() {
@@ -1963,7 +1995,8 @@ function telaRelogio(irPara) {
       el('li', { text: 'Pelo Atalho, vale o número que ele copiar.' }),
       el('li', { text: 'Sono: só o da noite, que começa entre 18h e 6h, no dia em que você acordou.' }),
       el('li', { text: 'Batimentos: o menor e o maior do dia.' }),
-      el('li', { text: 'Médias: só dos dias com dado, sem os passos de hoje, porque o dia não acabou.' })),
+      el('li', { text: 'Calorias: só as ativas (gastas em movimento), estimadas pelo relógio. As do iPhone não entram.' }),
+      el('li', { text: 'Médias: só dos dias com dado, sem os passos e as calorias de hoje, porque o dia não acabou.' })),
       el('p', { class: 'suave sem-margem', text: 'São medidas do relógio e do celular, para ver a tendência. Não servem para diagnóstico.' })));
   if (irPara) document.getElementById('relogio-' + irPara)?.scrollIntoView();   // sem dados, a parte não existe
 }
@@ -1977,14 +2010,15 @@ function telaDiaRelogio(data) {
   const campo = (id, rotulo, valor, dica) => [el('label', { for: id, text: rotulo }), el('input', { id, type: 'text', inputmode: id === 'r-sono' ? 'text' : 'numeric', maxlength: 12, placeholder: dica, value: valor ?? '' })];
   const cPassos = campo('r-passos', 'Passos', d?.passos, 'Ex.: 6500'), cSono = campo('r-sono', 'Sono (horas:minutos)', d?.sono_min != null ? `${Math.floor(d.sono_min / 60)}:${doisDigitos(d.sono_min % 60)}` : '', 'Ex.: 7:30');
   const cMenor = campo('r-menor', 'Batimento menor', d?.bat_menor, 'Ex.: 55'), cMaior = campo('r-maior', 'Batimento maior', d?.bat_maior, 'Ex.: 130');
+  const cCalorias = campo('r-calorias', 'Calorias ativas (kcal)', d?.calorias, 'Ex.: 400');
   const botao = el('button', { class: 'botao principal', type: 'submit' }, 'Salvar');
-  const form = el('form', { novalidate: true, class: 'cartao' }, [cPassos, cSono, cMenor, cMaior].map(c => el('div', { class: 'campo' }, c)),
+  const form = el('form', { novalidate: true, class: 'cartao' }, [cPassos, cSono, cMenor, cMaior, cCalorias].map(c => el('div', { class: 'campo' }, c)),
     el('div', { class: 'acoes topo-0' }, botao, d ? el('button', { type: 'button', class: 'botao perigo', onclick: apagar }, 'Apagar o dia') : null));
   const origem = { atalho: 'colado do Atalho', arquivo: 'importado do app Saúde', manual: 'corrigido à mão' };
 
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const valores = { passos: inteiroRelogio(cPassos[1].value), sono_min: lerSono(cSono[1].value), bat_menor: inteiroRelogio(cMenor[1].value), bat_maior: inteiroRelogio(cMaior[1].value) };
+    const valores = { passos: inteiroRelogio(cPassos[1].value), sono_min: lerSono(cSono[1].value), bat_menor: inteiroRelogio(cMenor[1].value), bat_maior: inteiroRelogio(cMaior[1].value), calorias: inteiroRelogio(cCalorias[1].value) };
     const erro = erroRelogio(valores);
     if (erro) return alert(erro);
     if (precisaInternet()) return;
@@ -2712,7 +2746,7 @@ const COLUNAS_RESTAURO = {
   avaliacoes: ['id', 'data', 'avaliador', 'idade_anos', 'peso_kg', 'circunferencias', 'dobras', 'observacoes', 'criado_em', 'atualizado_em'],
   avaliacao_fotos: ['id', 'avaliacao_id', 'posicao', 'nome', 'tipo', 'bytes', 'criado_em'],
   treinos: ['id', 'data', 'tipo', 'duracao_min', 'observacoes', 'criado_em', 'atualizado_em'],
-  relogio: ['id', 'data', 'passos', 'sono_min', 'bat_menor', 'bat_maior', 'origem', 'lido_em', 'criado_em', 'atualizado_em']
+  relogio: ['id', 'data', 'passos', 'sono_min', 'bat_menor', 'bat_maior', 'calorias', 'origem', 'lido_em', 'criado_em', 'atualizado_em']
 };
 /** Tabelas de arquivos: cada linha precisa do arquivo escolhido do Drive. */
 const PAI_ARQUIVO = { exame_arquivos: ['exame_id', 'exames'], avaliacao_fotos: ['avaliacao_id', 'avaliacoes'] };
@@ -2757,7 +2791,11 @@ function lerArquivoBackup(obj) {
 function linhaRestauro(tabela, r, comDatas = true) {
   return Object.fromEntries(COLUNAS_RESTAURO[tabela].filter(k => r[k] !== undefined && (comDatas || !SEM_DATAS.has(k))).map(k => [k, r[k]]));
 }
-const conteudoIgual = (t, a, b) => JSON.stringify(linhaRestauro(t, a, false)) === JSON.stringify(linhaRestauro(t, b, false));
+/** Coluna que o backup não traz (feito antes de ela existir, como as calorias) não conta como diferença. */
+function conteudoIgual(t, doBackup, doApp) {
+  const a = linhaRestauro(t, doBackup, false);
+  return JSON.stringify(a) === JSON.stringify(Object.fromEntries(Object.keys(a).map(k => [k, doApp[k]])));
+}
 const textoChave = (s) => String(s ?? '').normalize('NFC').trim().toLowerCase();
 
 /** "Mesmo registro com outro código" (ex.: remédios reimportados depois do backup). */

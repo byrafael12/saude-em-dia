@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## Versão 15 (31/12/2026) · Calorias do relógio
+
+- **Calorias** ativas por dia: quarto quadro no Início, gráfico e coluna na aba Relógio, e campo para corrigir à mão. Só as estimadas pelo relógio; as do iPhone não entram.
+- **4 quadros numa linha só**, no Início e na aba, também em tela estreita.
+- **Atalho:** o texto aceita `calorias: 402` ou a lista de medidas do dia com a lista das fontes. O app soma só as do relógio.
+- **Importar do app Saúde:** traz as calorias dos dias que já estão no app, sem mudar os outros valores.
+- **Banco:** script `09-calorias.sql`, com a coluna nova. Rodar antes de publicar.
+- **Backup:** as calorias entram sozinhas no backup do Drive. Restaurar um backup antigo não apaga as que estão no app.
+
 ## Versão 14 (30/12/2026) · Atalhos do Início para a aba Relógio
 
 - **Início:** tocar em **Passos**, **Sono** ou **Batimentos** abre a aba Relógio já na parte tocada. "Ver os dias" continua abrindo a aba no começo.
